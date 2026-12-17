@@ -160,6 +160,21 @@ npm audit
 
 The existing unit tests cover event-state boundaries, Workshop overlap boundaries, festival time ordering, and minute precision. MongoDB-backed integration checks require a configured database and credentials.
 
+### Vercel deployment
+
+The repository includes `vercel.json` and `api/index.js` for a single Vercel deployment. Vercel runs the Vite build, serves `client/dist`, and sends `/api/*` and SPA requests to the Express application.
+
+Configure these Vercel project environment variables before deployment:
+
+- `MONGODB_URI` — Atlas URI with a replica-set or `mongos` topology.
+- `JWT_SECRET` — a unique random secret of at least 32 characters.
+- `NODE_ENV=production`
+- `JWT_EXPIRES_IN` — optional; the default is `8h`.
+- `CLIENT_ORIGIN` — optional same-origin deployment value.
+- `SEED_DEVELOPMENT_DATA=false`
+
+Vercel serverless functions require MongoDB Atlas network access. In Atlas, allow network access for Vercel or use a compatible private-network integration. Production startup rejects standalone MongoDB because registration and festival mutations require transactions.
+
 For a single Render Web Service:
 
 1. Create a MongoDB Atlas database/user and configure its network access for the service.
