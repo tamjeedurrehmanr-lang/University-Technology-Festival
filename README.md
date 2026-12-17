@@ -1,0 +1,195 @@
+# University Technology Festival
+
+Responsive MERN application for a three-day technology festival. The React/Vite client and Express/Mongoose API are separate npm workspaces. Event states use the manually stored festival clock, displayed and entered in Pakistan time (`Asia/Karachi`, UTC+05:00).
+
+## Project structure
+
+```text
+client/
+  index.html
+  vite.config.js
+  src/
+    components/{common,dashboard,events,forms,layout,navigation}/
+    context/
+    hooks/
+    pages/
+    routes/
+    services/
+    styles/{global,variables,components,responsive,registration}.css
+    utils/
+server/
+  src/
+    app.js
+    server.js
+    config/
+    controllers/
+    middleware/
+    models/
+    routes/
+    scripts/
+    services/
+    utils/
+  tests/
+```
+
+Icons are provided by Lucide React, so the project has no local image or font assets. Keep optional future assets in `client/src/assets/` when they are added.
+
+## Requirements and local setup
+
+- Node.js 20.19+ and npm.
+- MongoDB Atlas or a local MongoDB Community Server instance. MongoDB Compass is the GUI client; it does not run the database server.
+
+1. For a local database, start MongoDB Community Server, then connect in Compass with `mongodb://localhost:27017/?directConnection=true` (you can name the Compass connection `University Technology Festival`). The application uses the same local server and the `university-technology-festival` database by default.
+2. Copy `server/.env.example` to `server/.env` and set a unique `JWT_SECRET` (at least 32 characters) and the Admin and two Organizer account values. The example `MONGODB_URI` targets the local server; replace it with your Atlas URI if you use Atlas. Never commit `.env`.
+3. Optionally copy `client/.env.example` to `client/.env`. The default `/api` base URL works for both the Vite proxy and same-origin production hosting.
+4. For local development, replace the placeholder values in `server/.env`, set `SEED_DEVELOPMENT_DATA=true`, and run from the repository root:
+
+   ```powershell
+   npm install
+   npm run seed
+   npm run dev
+   ```
+
+5. Open `http://localhost:5173`. Vite proxies `/api` requests to the Express API at `http://localhost:5000`.
+
+Publishing and event edits are serialized across organizers. MongoDB replica sets and `mongos` use transactions for publication and festival-date locking. A standalone Community Server (the default local setup) does not support transactions; there the server uses a database-backed lock and compensating rollback for caught failures. A process or machine crash between the two document writes cannot be made fully atomic on a standalone server. Use a replica set when crash-atomic publication is required.
+
+The backend refuses to start with `NODE_ENV=production` unless the configured MongoDB deployment reports a replica-set or `mongos` topology. Registration, cancellation, publication, and festival-date changes use transactions on supported topologies; a standalone Community Server uses database-backed locks and compensating rollback for caught failures. A process or machine crash between writes cannot be made fully atomic on a standalone server. `GET /health` is a readiness check; it returns success only when MongoDB responds to a ping.
+
+Authentication rate limiting currently uses an in-memory store (30 requests per 15 minutes per client IP). Keep one backend instance unless a shared rate-limit store is configured before scaling horizontally. The Express proxy trust setting assumes one trusted reverse proxy, as on the documented Render setup.
+
+Festival dates cover three consecutive calendar days in Pakistan Standard Time. Before the first successful publication, dates may change while existing event records remain valid; registration windows may still fall before or after the festival dates. The first successful publication permanently locks the dates.
+
+The development seed creates the Admin and two Organizer accounts using backend environment credentials, initializes the 2027 festival and seven realistic events, and verifies all three calculated event states. It creates events as drafts and publishes them through the existing organizer service. For those fixtures only, it publishes against an initial stored clock and then performs one explicit festival-settings update to the fixed test clock; it does not run a real-time clock or advance it in the background. The newly created festival starts with `datesLocked=false`; the first successful publication permanently locks its dates. The seed is opt-in, development-only, and never deletes or silently overwrites conflicting records. Repeated runs reuse matching records.
+
+Development logins use the `ADMIN_EMAIL` / `ADMIN_PASSWORD`, `ORGANIZER_ONE_EMAIL` / `ORGANIZER_ONE_PASSWORD`, and `ORGANIZER_TWO_EMAIL` / `ORGANIZER_TWO_PASSWORD` values in the local `server/.env`. Use the Admin account for the Admin dashboard and either Organizer account for Organizer pages. Passwords are bcrypt-hashed in MongoDB; seed logs never print them. Keep the environment file and any private credential report on your computer.
+
+To reset development data, first stop the app and back up anything you need. Prefer a separate disposable database such as `university-technology-festival-dev` by changing only the backend `MONGODB_URI`; verify the exact database name in Compass before dropping that database. Never drop a shared or production database. The seed command itself does not reset or delete data; after a deliberate reset, run `npm run seed` again.
+
+## Root commands
+
+| Command | Purpose |
+| --- | --- |
+| `npm install` | Install dependencies for both workspaces |
+| `npm run dev` | Start the backend and Vite frontend together |
+| `npm run dev:client` | Start only Vite |
+| `npm run dev:server` | Start only the Express API with nodemon |
+| `npm run build` | Create the client production build in `client/dist` |
+| `npm test` | Run backend unit tests |
+| `npm start` | Start Express; production serves `client/dist` |
+| `npm run seed` | Create or verify development accounts, festival settings, and sample events |
+
+Mongo-backed publication, event-clock, and registration integration tests are opt-in: set `MONGODB_TEST_URI` to a dedicated test database URI whose database name contains `test`. Each test adds a unique database name and drops only its own isolated database when it finishes. For example, with a local MongoDB server:
+
+```powershell
+$env:MONGODB_TEST_URI = "mongodb://localhost:27017/festival_test?directConnection=true"
+npm test
+Remove-Item Env:\MONGODB_TEST_URI
+```
+
+The tests do not write to the database named in the URI; they create disposable uniquely named test databases.
+
+## Environment variables
+
+### Server (`server/.env`)
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `NODE_ENV` | No | `development` or `production` |
+| `PORT` | No | Express port; defaults to `5000` |
+| `MONGODB_URI` | Yes | MongoDB connection string |
+| `JWT_SECRET` | Yes | Private token-signing secret, minimum 32 characters |
+| `JWT_EXPIRES_IN` | No | JWT lifetime; defaults to `8h` |
+| `CLIENT_ORIGIN` | No | Permitted client origin; defaults to `http://localhost:5173` |
+| `SEED_DEVELOPMENT_DATA` | Required for seed | Must be `true` to opt in to development-only seed data |
+| `ADMIN_NAME` | For seed | Initial Admin display name |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | For seed | Initial Admin login |
+| `ORGANIZER_ONE_EMAIL` / `ORGANIZER_ONE_PASSWORD` | For seed | First Organizer login |
+| `ORGANIZER_TWO_EMAIL` / `ORGANIZER_TWO_PASSWORD` | For seed | Second Organizer login |
+
+### Client (`client/.env`)
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `VITE_API_BASE_URL` | No | API base URL; defaults to `/api` |
+
+Replace all example credentials with unique strong values. Keep `SEED_DEVELOPMENT_DATA=false` except when intentionally seeding a development database. The seed refuses to run unless `NODE_ENV=development`; frontend environment variables are public in the built client and must never contain secrets.
+
+## Application responsibilities
+
+- **Pages:** Home, Events, Event Details, Sign In, Register, Participant Dashboard, My Profile, Organizer Dashboard, Manage Events, Admin Dashboard, Users, and the Judge identity view.
+- **Services and context:** API access, auth/session state, event/user/festival services, and Pakistan-time formatting are kept outside the view components.
+- **Server MVC:** Route modules declare the existing API paths; controllers handle HTTP, services contain business logic, models define MongoDB records, and middleware handles authentication, role checks, validation, and errors.
+- **Security and rules:** Passwords are bcrypt-hashed, JWT routes enforce roles, public registration creates Participants only, authentication is rate-limited, and event publishing/overlap rules are enforced server-side.
+
+### Participant event registration
+
+Published event details include the registration window, event date and hours, venue, organizer, capacity, available seats, fee, and optional banner. New events created by Organizers require an event date, start/end time, and venue; those dates must fall within the three festival days. Older event records without schedule details remain readable and display “To be announced.”
+
+Participant registrations are stored in the `registrations` collection with a unique `(user, event)` index and `Registered` / `Cancelled` status. `events.registeredCount` is the authoritative capacity counter; available seats are computed from capacity minus active registrations. Cancellations preserve history and restore a seat. A cancelled user/event record cannot be reactivated or registered again. The stored festival clock enforces registration and cancellation deadlines on the server. Registration requires an authenticated Participant account.
+
+The Participant Dashboard shows event and registration totals, upcoming active registrations, cancelled history, and cancellation actions. Event-detail pages show the registration action and its current state. Confirmation and status updates are handled without a manual page refresh.
+
+Organizers can delete their own draft events or published events before registration opens, provided no registration history exists. Events with registrations (including cancelled registrations) and published events whose registration window has opened are retained.
+
+### API routes
+
+Existing API paths are preserved:
+
+- `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`
+- `GET /api/public/festival`, `GET /api/public/events`, `GET /api/public/events/:id`
+- `GET /api/participant/dashboard`, `PATCH /api/users/me`
+- `GET /api/events/:eventId/registration` (Participant)
+- `POST /api/events/:eventId/register` (Participant)
+- `DELETE /api/events/:eventId/register` (Participant)
+- `GET /api/users/my-registrations` (Participant)
+- `GET /api/organizer/dashboard`, `GET /api/organizer/events`
+- `POST /api/organizer/events`, `PATCH /api/organizer/events/:id`
+- `DELETE /api/organizer/events/:id` (Organizer; pre-opening events without registration history)
+- `POST /api/organizer/events/:id/publish`, `POST /api/organizer/events/:id/unpublish`
+- `GET /api/admin/dashboard`, `GET /api/admin/events`, `PUT /api/admin/festival`
+- `POST /api/admin/users`, `GET /api/admin/users`, `GET /api/judge/me`
+
+## Tests and production
+
+```powershell
+npm test
+npm run build
+npm audit
+```
+
+The existing unit tests cover event-state boundaries, Workshop overlap boundaries, festival time ordering, and minute precision. MongoDB-backed integration checks require a configured database and credentials.
+
+For a single Render Web Service:
+
+1. Create a MongoDB Atlas database/user and configure its network access for the service.
+2. Connect the GitHub repository to Render.
+3. Set build command `npm install && npm run build` and start command `npm start`.
+4. Configure Atlas as a replica set (Atlas clusters provide this) and set `MONGODB_URI` using the provider's secret environment-variable store. Do not include credentials in a repository or build-time frontend variable.
+5. Add `JWT_SECRET` (unique, random, at least 32 characters), `NODE_ENV=production`, and `CLIENT_ORIGIN` set to the intended HTTPS origin in Render. Set `SEED_DEVELOPMENT_DATA=false` or omit it; Render supplies `PORT`.
+6. Configure Render's health-check path as `/health`. The Express service serves the Vite production output and API from the same HTTPS origin, so the client can use the default `/api` base URL.
+7. Do not run the development seed in production. Provision the initial Admin and two Organizer accounts through a separately reviewed, one-time secure bootstrap procedure using dedicated production passwords; the development seed is explicitly blocked in production. Then create any Judge accounts through Admin user management.
+
+No deployment provider credentials or GitHub remote are configured in this workspace, so these steps are preparation only; no live deployment or production database connection has been performed. Provider quotas and free-tier availability can change.
+
+## ZIP package
+
+Create a source ZIP from the repository root without dependencies, build output, or secrets. Staging preserves the top-level `client/` and `server/` folders:
+
+```powershell
+$stage = Join-Path $PWD '.zip-staging'
+New-Item -ItemType Directory -Force "$stage\client","$stage\server" | Out-Null
+Copy-Item client\src,client\public -Destination "$stage\client" -Recurse
+Copy-Item client\index.html,client\vite.config.js,client\tailwind.config.js,client\postcss.config.js,client\package.json,client\.env.example -Destination "$stage\client"
+Copy-Item server\src,server\tests -Destination "$stage\server" -Recurse
+Copy-Item server\package.json,server\.env.example -Destination "$stage\server"
+Copy-Item package.json,package-lock.json,.gitignore,README.md -Destination $stage
+Compress-Archive -Path "$stage\*" -DestinationPath University-Technology-Festival.zip -Force
+Remove-Item -LiteralPath $stage -Recurse -Force
+```
+
+Do not include either `.env` file or `node_modules`.
+
+## Current scope
+
+Payment processing, email delivery, and password reset are not part of this release; event fees are informational and are not charged by the registration workflow. Authentication JWTs are stored in browser storage, so production should be HTTPS-only and must avoid untrusted scripts. A future move to HttpOnly cookies would reduce token exposure to injected scripts but requires a deliberate CSRF/authentication-flow change.

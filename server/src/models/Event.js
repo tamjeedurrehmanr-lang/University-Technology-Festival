@@ -1,0 +1,23 @@
+import mongoose from 'mongoose';
+
+const eventSchema = new mongoose.Schema({
+  code: { type: String, required: true, unique: true, uppercase: true, trim: true, match: /^[A-Z0-9]+$/ },
+  title: { type: String, required: true, trim: true, maxlength: 120 },
+  description: { type: String, required: true, trim: true, maxlength: 4000 },
+  format: { type: String, enum: ['Workshop', 'Competition'], required: true },
+  capacity: { type: Number, required: true, min: 1, max: 20 },
+  registeredCount: { type: Number, default: 0, min: 0 },
+  fee: { type: Number, required: true, min: 0, max: 4500 },
+  eventDate: { type: String },
+  eventStartTime: { type: String },
+  eventEndTime: { type: String },
+  venue: { type: String, trim: true, maxlength: 200 },
+  imageUrl: { type: String, trim: true, maxlength: 2048 },
+  opensAt: { type: Date, required: true },
+  closesAt: { type: Date, required: true },
+  organizer: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  status: { type: String, enum: ['draft', 'published'], default: 'draft' }
+}, { timestamps: true });
+
+eventSchema.index({ status: 1, closesAt: 1 });
+export default mongoose.model('Event', eventSchema);
