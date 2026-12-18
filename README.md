@@ -173,6 +173,8 @@ Configure these Vercel project environment variables before deployment:
 - `CLIENT_ORIGIN` — optional same-origin deployment value.
 - `SEED_DEVELOPMENT_DATA=false`
 
+Set these in the Vercel project's **Settings → Environment Variables** for the **Production** environment, then redeploy. Vercel does not automatically upload `server/.env`. The production Atlas database must also contain the account you intend to sign in with; accounts created by the local development seed exist only in the database named by the local `MONGODB_URI`. The development seed cannot be run in production.
+
 Vercel serverless functions require MongoDB Atlas network access. In Atlas, allow network access for Vercel or use a compatible private-network integration. Production startup rejects standalone MongoDB because registration and festival mutations require transactions.
 
 For a single Render Web Service:
@@ -185,7 +187,9 @@ For a single Render Web Service:
 6. Configure Render's health-check path as `/health`. The Express service serves the Vite production output and API from the same HTTPS origin, so the client can use the default `/api` base URL.
 7. Do not run the development seed in production. Provision the initial Admin and two Organizer accounts through a separately reviewed, one-time secure bootstrap procedure using dedicated production passwords; the development seed is explicitly blocked in production. Then create any Judge accounts through Admin user management.
 
-No deployment provider credentials or GitHub remote are configured in this workspace, so these steps are preparation only; no live deployment or production database connection has been performed. Provider quotas and free-tier availability can change.
+The repository includes a Render Blueprint in `render.yaml` with the free Node web service, build/start commands, `/health` check, and production settings. When creating the Blueprint, enter the Atlas URI directly in Render's secret prompt. It should use a separate `university-technology-festival` database on the Atlas cluster; do not point this app at an unrelated existing database. Render generates `JWT_SECRET`.
+
+A GitHub remote is configured, but no Render service has been created and no live Render deployment or production database connection has been performed from this workspace. Provider quotas and free-tier availability can change.
 
 ## ZIP package
 
