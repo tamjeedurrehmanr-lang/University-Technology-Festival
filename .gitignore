@@ -10,3 +10,4 @@ coverage/
 npm-debug.log*
 University-Technology-Festival.zip
 .vercel/
+.vercel

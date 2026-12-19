@@ -32,6 +32,9 @@ export async function authenticateUser({ email, password }) {
   if (!user || !(await bcrypt.compare(password, user.password))) {
     throw new HttpError(401, 'Email or password is incorrect.');
   }
+  if (user.status && user.status !== 'Active') {
+    throw new HttpError(403, 'This account is not active. Contact an administrator.');
+  }
   return {
     token: jwt.sign({ sub: user.id }, config.jwtSecret, { expiresIn: config.jwtExpiresIn }),
     user: publicUser(user)

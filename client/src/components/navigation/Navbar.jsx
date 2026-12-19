@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ArrowRight, Code2, LayoutDashboard, LogOut, Menu, ShieldCheck, Users, X } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import useAuth from '../../hooks/useAuth.js';
+import NotificationCenter from './NotificationCenter.jsx';
 
 const roleLinks = {
   Participant: [{ to: '/participant', label: 'Dashboard', icon: LayoutDashboard }, { to: '/profile', label: 'My Profile', icon: Users }],
@@ -21,9 +22,12 @@ export default function Navbar() {
         <span className="brand-mark"><Code2 size={20} /></span>
         <span>UTF<span className="brand-dot">.</span><small>TECH FESTIVAL</small></span>
       </Link>
-      <button className="mobile-menu" onClick={() => setMenuOpen((value) => !value)} aria-label="Toggle navigation">
-        {menuOpen ? <X size={20} /> : <Menu size={20} />}
-      </button>
+      <div className="header-actions">
+        <NotificationCenter />
+        <button className="mobile-menu" onClick={() => setMenuOpen((value) => !value)} aria-label="Toggle navigation">
+          {menuOpen ? <X size={20} /> : <Menu size={20} />}
+        </button>
+      </div>
       <nav className={`main-nav ${menuOpen ? 'nav-open' : ''}`}>
         <Link to="/" onClick={closeMenu}>Home</Link>
         <Link to="/events" onClick={closeMenu}>Events</Link>

@@ -4,6 +4,7 @@ import { Link, useParams } from 'react-router-dom';
 import Notice from '../components/common/Notice.jsx';
 import PageIntro from '../components/common/PageIntro.jsx';
 import RegistrationActions from '../components/events/RegistrationActions.jsx';
+import CompetitionTeams from '../components/events/CompetitionTeams.jsx';
 import { getEventDetails } from '../services/eventService.js';
 import { errorMessage } from '../services/api.js';
 import { formatDate, formatEventDay, stateClass } from '../utils/format.js';
@@ -43,11 +44,14 @@ export default function EventDetailsPage() {
               <div><span>Registration opens</span><strong>{formatDate(event.opensAt)}</strong></div>
               <div><span>Registration closes</span><strong>{formatDate(event.closesAt)}</strong></div>
               <div><span>Maximum participants</span><strong>{event.capacity}</strong></div>
+              <div><span>Confirmed registrations</span><strong>{event.confirmedRegistrationCount ?? event.registeredCount ?? 0}</strong></div>
               <div><span>Available seats</span><strong>{event.availableSeats}</strong></div>
+              <div><span>Waiting-list size</span><strong>{event.waitingListSize ?? event.waitingListCount ?? 0}</strong></div>
               <div><span>Registration fee</span><strong>{Number(event.fee) ? `PKR ${Number(event.fee).toLocaleString('en-PK')}` : 'Free'}</strong></div>
               <div><span>Organizer</span><strong>{event.organizerName || 'Festival Organizer'}</strong></div>
             </div>
             <RegistrationActions event={event} />
+            {event.format === 'Competition' && <CompetitionTeams event={event} />}
           </div>
         </article>
       )}

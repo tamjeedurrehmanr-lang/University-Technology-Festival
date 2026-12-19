@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Plus, Search, Trash2 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import Field from '../components/common/Field.jsx';
 import Notice from '../components/common/Notice.jsx';
 import PageIntro from '../components/common/PageIntro.jsx';
@@ -212,11 +213,16 @@ export default function ManageEventsPage() {
                   </span>
                 </div>
                 <small>Closes {formatDate(event.closesAt)} · PKR {event.fee}</small>
+                <small>
+                  Capacity {event.capacity} · Confirmed {event.confirmedRegistrationCount ?? event.registeredCount ?? 0}
+                  {' · '}Available {event.availableSeats} · Waiting list {event.waitingListSize ?? event.waitingListCount ?? 0}
+                </small>
                 {event.status === 'draft' && event.state !== 'Upcoming' && (
                   <small>To publish, move registration opening after the stored festival clock.</small>
                 )}
               </div>
               <div className="managed-actions">
+                <Link className="button button-outline button-small" to={`/manage-events/${event._id}/registrations`}>Registrations</Link>
                 <button className="button button-outline button-small" onClick={() => edit(event)}>Edit</button>
                 <button
                   className={`button button-small ${event.status === 'published' ? 'button-warning' : 'button-accent'}`}
@@ -230,9 +236,9 @@ export default function ManageEventsPage() {
                 </button>
                 <button
                   className="button button-warning button-small"
-                  disabled={event.registeredCount > 0 || (event.status === 'published' && event.state !== 'Upcoming')}
-                  title={event.registeredCount > 0
-                    ? 'Events with active registrations cannot be deleted.'
+                  disabled={event.registrationHistoryCount > 0 || (event.status === 'published' && event.state !== 'Upcoming')}
+                  title={event.registrationHistoryCount > 0
+                    ? 'Events with registration history cannot be deleted.'
                     : event.status === 'published' && event.state !== 'Upcoming'
                       ? 'Published events can only be deleted before registration opens.'
                       : 'Delete this event'}

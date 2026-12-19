@@ -55,7 +55,9 @@ async function createContext(t) {
     ['admin', 'Admin'],
     ['participant1', 'Participant'],
     ['participant2', 'Participant'],
-    ['participant3', 'Participant']
+    ['participant3', 'Participant'],
+    ['participant4', 'Participant'],
+    ['participant5', 'Participant']
   ]) {
     accounts[key] = await User.create({
       name: key,
@@ -93,12 +95,19 @@ async function createContext(t) {
   return { accounts, request, login };
 }
 
-async function createPublishedEvent(organizer, { code, capacity = 2, opensAt = opening, closesAt = closing } = {}) {
+async function createPublishedEvent(organizer, {
+  code,
+  capacity = 2,
+  format = 'Workshop',
+  opensAt = opening,
+  closesAt = closing,
+  status = 'published'
+} = {}) {
   return Event.create({
     code,
     title: `Registration ${code}`,
     description: 'Disposable registration integration fixture.',
-    format: 'Competition',
+    format,
     capacity,
     registeredCount: 0,
     fee: 0,
@@ -109,7 +118,7 @@ async function createPublishedEvent(organizer, { code, capacity = 2, opensAt = o
     opensAt,
     closesAt,
     organizer,
-    status: 'published'
+    status
   });
 }
 
@@ -117,14 +126,20 @@ test('participants register, cancel, retain history, and see dashboard updates',
   skip: !process.env.MONGODB_TEST_URI
 }, async (t) => {
   const { accounts, request, login } = await createContext(t);
-  const [participant1Token, participant2Token, participant3Token, organizerToken] = await Promise.all([
+  const [participant1Token, participant2Token, participant3Token, participant4Token, organizerToken, organizer2Token] = await Promise.all([
     login(accounts.participant1),
     login(accounts.participant2),
     login(accounts.participant3),
-    login(accounts.organizer)
+    login(accounts.participant4),
+    login(accounts.organizer),
+    login(accounts.organizer2)
   ]);
   const event = await createPublishedEvent(accounts.organizer, { code: 'REGOPEN1' });
   const otherEvent = await createPublishedEvent(accounts.organizer, { code: 'REGOPEN2', capacity: 1 });
+  const competition = await createPublishedEvent(accounts.organizer, {
+    code: 'REGCOMP1',
+    format: 'Competition'
+  });
 
   assert.equal((await request(`/events/${event.id}/register`, { method: 'POST' })).status, 401);
   assert.equal((await request(`/events/${event.id}/registration`)).status, 401);
@@ -135,6 +150,8 @@ test('participants register, cancel, retain history, and see dashboard updates',
   const publicEvent = await request(`/public/events/${event.id}`);
   assert.equal(publicEvent.status, 200);
   assert.equal(publicEvent.json.event.availableSeats, 2);
+  assert.equal(publicEvent.json.event.confirmedRegistrationCount, 0);
+  assert.equal(publicEvent.json.event.waitingListSize, 0);
   assert.equal(publicEvent.json.event.venue, 'Festival Hall');
 
   const initialStatus = await request(`/events/${event.id}/registration`, { token: participant1Token });
@@ -148,14 +165,16 @@ test('participants register, cancel, retain history, and see dashboard updates',
     body: { user: accounts.participant2.id, registeredCount: 0 }
   });
   assert.equal(firstRegistration.status, 201);
-  assert.equal(firstRegistration.json.message, 'You have successfully registered for this event!');
+  assert.equal(firstRegistration.json.message, 'Your Workshop registration is confirmed.');
+  assert.equal(firstRegistration.json.registration.status, 'Confirmed');
+  assert.equal('user' in firstRegistration.json.registration, false);
   assert.equal(firstRegistration.json.event.availableSeats, 1);
   assert.equal(String((await Registration.findOne({ event: event.id })).user), String(accounts.participant1.id));
 
   const duplicate = await request(`/events/${event.id}/register`, { token: participant1Token, method: 'POST' });
   assert.equal(duplicate.status, 409);
   assert.match(duplicate.json.message, /already registered/i);
-  assert.equal((await Event.findById(event.id)).registeredCount, 1);
+  assert.equal((await Event.findById(event.id)).registeredCount, 0);
 
   assert.equal((await request(`/events/${otherEvent.id}/register`, {
     token: participant1Token,
@@ -165,64 +184,120 @@ test('participants register, cancel, retain history, and see dashboard updates',
     token: participant2Token,
     method: 'POST'
   })).status, 201);
-  assert.equal((await Event.findById(event.id)).registeredCount, 2);
+  assert.equal((await Event.findById(event.id)).registeredCount, 0);
+
+  const individualCompetitionRegistration = await request(`/events/${competition.id}/register`, {
+    token: participant3Token,
+    method: 'POST'
+  });
+  assert.equal(individualCompetitionRegistration.status, 400);
+  assert.equal((await Event.findById(competition.id)).registeredCount, 0);
 
   const fullEventAttempt = await request(`/events/${event.id}/register`, {
     token: participant3Token,
     method: 'POST'
   });
-  assert.equal(fullEventAttempt.status, 409);
-  assert.match(fullEventAttempt.json.message, /full/i);
+  assert.equal(fullEventAttempt.status, 201);
+  assert.equal(fullEventAttempt.json.registration.status, 'Waiting List');
+  assert.equal(fullEventAttempt.json.event.confirmedRegistrationCount, 2);
+  assert.equal(fullEventAttempt.json.event.waitingListSize, 1);
+  assert.equal(fullEventAttempt.json.event.availableSeats, 0);
+  const queuedEntry = await Registration.findOne({ event: event.id, participant: accounts.participant3.id });
 
   const cancellation = await request(`/events/${event.id}/register`, {
     token: participant1Token,
     method: 'DELETE'
   });
   assert.equal(cancellation.status, 200);
-  assert.equal(cancellation.json.registration.registrationStatus, 'Cancelled');
-  assert.equal(cancellation.json.event.availableSeats, 1);
-  assert.equal((await Event.findById(event.id)).registeredCount, 1);
+  assert.equal(cancellation.json.registration.status, 'Withdrawn');
+  assert.equal(cancellation.json.registration._id, firstRegistration.json.registration._id);
+  assert.equal(cancellation.json.registration.submittedAt, firstRegistration.json.registration.submittedAt);
+  assert.ok(cancellation.json.registration.withdrawnAt);
+  assert.equal(cancellation.json.event.availableSeats, 0);
+  assert.equal(cancellation.json.promotedCount, 1);
+  assert.equal(cancellation.json.event.waitingListSize, 0);
+  assert.equal((await Event.findById(event.id)).registeredCount, 0);
   assert.equal((await Registration.findOne({ user: accounts.participant1.id, event: event.id })).registrationStatus, 'Cancelled');
+  const promotedEntry = await Registration.findOne({ event: event.id, participant: accounts.participant3.id });
+  assert.equal(promotedEntry.status, 'Confirmed');
+  assert.equal(String(promotedEntry._id), String(queuedEntry._id));
+  assert.equal(promotedEntry.submittedAt.toISOString(), queuedEntry.submittedAt.toISOString());
+  assert.ok(promotedEntry.confirmedAt);
 
   const otherUserCancellation = await request(`/events/${event.id}/register`, {
-    token: participant3Token,
+    token: participant4Token,
     method: 'DELETE'
   });
   assert.equal(otherUserCancellation.status, 404);
-  assert.equal((await request(`/events/${event.id}/register`, {
+  const repeatedCancellation = await request(`/events/${event.id}/register`, {
     token: participant1Token,
     method: 'DELETE'
-  })).status, 409);
+  });
+  assert.equal(repeatedCancellation.status, 409);
+  assert.equal(
+    (await Registration.findById(firstRegistration.json.registration._id)).withdrawnAt.toISOString(),
+    cancellation.json.registration.withdrawnAt
+  );
 
-  const releasedSeat = await request(`/events/${event.id}/register`, {
+  const reRegistration = await request(`/events/${event.id}/register`, {
+    token: participant1Token,
+    method: 'POST'
+  });
+  assert.equal(reRegistration.status, 201);
+  assert.equal(reRegistration.json.registration.status, 'Waiting List');
+  assert.notEqual(reRegistration.json.registration._id, firstRegistration.json.registration._id);
+  assert.equal((await Event.findById(event.id)).registeredCount, 0);
+  assert.equal(await Registration.countDocuments({ user: accounts.participant1.id, event: event.id }), 2);
+
+  const duplicateWaitlist = await request(`/events/${event.id}/register`, {
     token: participant3Token,
     method: 'POST'
   });
-  assert.equal(releasedSeat.status, 201);
-  assert.equal((await Event.findById(event.id)).registeredCount, 2);
-
-  const cancelledReRegister = await request(`/events/${event.id}/register`, {
-    token: participant1Token,
+  assert.equal(duplicateWaitlist.status, 409);
+  assert.match(duplicateWaitlist.json.message, /already registered/i);
+  const fullAfterReRegistration = await request(`/events/${event.id}/register`, {
+    token: participant4Token,
     method: 'POST'
   });
-  assert.equal(cancelledReRegister.status, 409);
-  assert.match(cancelledReRegister.json.message, /cancelled/i);
+  assert.equal(fullAfterReRegistration.status, 201);
+  assert.equal(fullAfterReRegistration.json.registration.status, 'Waiting List');
+  const publicStats = await request(`/public/events/${event.id}`);
+  assert.equal(publicStats.json.event.confirmedRegistrationCount, 2);
+  assert.equal(publicStats.json.event.waitingListSize, 2);
+  assert.equal(publicStats.json.event.availableSeats, 0);
+  const organizerEvents = await request('/organizer/events', { token: organizerToken });
+  const organizerStats = organizerEvents.json.events.find((item) => item._id === event.id);
+  assert.equal(organizerStats.capacity, 2);
+  assert.equal(organizerStats.confirmedRegistrationCount, 2);
+  assert.equal(organizerStats.availableSeats, 0);
+  assert.equal(organizerStats.waitingListSize, 2);
+  assert.equal(organizerStats.closesAt, event.closesAt.toISOString());
+  assert.equal('registrations' in organizerStats, false);
+  assert.deepEqual((await request('/organizer/events', { token: organizer2Token })).json.events, []);
+  assert.equal((await request('/organizer/events', { token: participant1Token })).status, 403);
 
   const myRegistrations = await request('/users/my-registrations', { token: participant1Token });
   assert.equal(myRegistrations.status, 200);
-  assert.equal(myRegistrations.json.registrations.length, 2);
-  assert.equal(myRegistrations.json.registrations.find((item) => String(item.event._id) === String(event.id)).registrationStatus, 'Cancelled');
+  assert.equal(myRegistrations.json.registrations.length, 3);
+  assert.deepEqual(
+    myRegistrations.json.registrations
+      .filter((item) => String(item.event._id) === String(event.id))
+      .map((item) => item.status),
+    ['Waiting List', 'Withdrawn']
+  );
 
   const dashboard = await request('/participant/dashboard', { token: participant1Token });
   assert.equal(dashboard.status, 200);
-  assert.equal(dashboard.json.registrations.length, 2);
-  assert.equal(dashboard.json.registrations.filter((item) => item.registrationStatus === 'Registered').length, 1);
+  assert.equal(dashboard.json.registrations.length, 3);
+  assert.equal(dashboard.json.registrations.filter((item) => item.status === 'Confirmed').length, 1);
+  assert.equal(dashboard.json.allowance.confirmedCount, 1);
+  assert.equal(dashboard.json.allowance.remaining, 2);
 
   const newLoginToken = await login(accounts.participant1);
   const afterLogin = await request(`/events/${event.id}/registration`, { token: newLoginToken });
   assert.equal(afterLogin.status, 200);
-  assert.equal(afterLogin.json.registration.registrationStatus, 'Cancelled');
-  assert.equal(afterLogin.json.canCancel, false);
+  assert.equal(afterLogin.json.registration.status, 'Waiting List');
+  assert.equal(afterLogin.json.canCancel, true);
   assert.equal(afterLogin.json.canRegister, false);
   assert.equal(afterLogin.json.event.availableSeats, 0);
 });
@@ -251,12 +326,23 @@ test('registration windows, cancellation deadline, and concurrent capacity are e
     request(`/events/${event.id}/register`, { token: participant1Token, method: 'POST' }),
     request(`/events/${event.id}/register`, { token: participant2Token, method: 'POST' })
   ]);
-  assert.equal(concurrent.filter((result) => result.status === 201).length, 1);
-  assert.equal(concurrent.filter((result) => result.status === 409).length, 1);
-  assert.equal((await Event.findById(event.id)).registeredCount, 1);
+  assert.equal(concurrent.filter((result) => result.status === 201).length, 2);
+  assert.equal(concurrent.filter((result) => result.json.registration.status === 'Confirmed').length, 1);
+  assert.equal(concurrent.filter((result) => result.json.registration.status === 'Waiting List').length, 1);
+  assert.equal(await Registration.countDocuments({ event: event.id, status: 'Confirmed' }), 1);
+  assert.equal(await Registration.countDocuments({ event: event.id, status: 'Waiting List' }), 1);
+  assert.equal((await Event.findById(event.id)).registeredCount, 0);
 
-  const registeredUser = concurrent[0].status === 201 ? participant1Token : participant2Token;
-  const otherUser = concurrent[0].status === 201 ? participant2Token : participant1Token;
+  const confirmedResult = concurrent.find((result) => result.json.registration.status === 'Confirmed');
+  const registeredUser = confirmedResult === concurrent[0] ? participant1Token : participant2Token;
+  const waitlistedUser = confirmedResult === concurrent[0] ? participant2Token : participant1Token;
+  const duplicateRequests = await Promise.all([
+    request(`/events/${event.id}/register`, { token: registeredUser, method: 'POST' }),
+    request(`/events/${event.id}/register`, { token: registeredUser, method: 'POST' })
+  ]);
+  assert.ok(duplicateRequests.every((result) => result.status === 409));
+  assert.equal(await Registration.countDocuments({ event: event.id, status: 'Confirmed' }), 1);
+  const otherUser = waitlistedUser;
   festival.festivalClock = closing;
   await festival.save();
 
@@ -272,13 +358,175 @@ test('registration windows, cancellation deadline, and concurrent capacity are e
     method: 'DELETE'
   });
   assert.equal(cancellationAfterDeadline.status, 409);
-  assert.match(cancellationAfterDeadline.json.message, /cancellation deadline has passed/i);
-  assert.equal((await Event.findById(event.id)).registeredCount, 1);
+  assert.match(cancellationAfterDeadline.json.message, /withdrawal is no longer available/i);
+  assert.equal((await Event.findById(event.id)).registeredCount, 0);
 
   const missingEvent = await request(`/events/${new mongoose.Types.ObjectId()}/registration`, {
     token: participant1Token
   });
   assert.equal(missingEvent.status, 404);
+});
+
+test('confirmed-entry allowance, waiting-list eligibility, and withdrawal accounting are correct', {
+  skip: !process.env.MONGODB_TEST_URI
+}, async (t) => {
+  const { accounts, request, login } = await createContext(t);
+  const participant1Token = await login(accounts.participant1);
+  const participant2Token = await login(accounts.participant2);
+  const confirmedEvents = await Promise.all([1, 2, 3].map((number) =>
+    createPublishedEvent(accounts.organizer, { code: `ALLOW0${number}`, capacity: 2 })
+  ));
+
+  for (const [index, event] of confirmedEvents.entries()) {
+    const result = await request(`/events/${event.id}/register`, {
+      token: participant1Token,
+      method: 'POST'
+    });
+    assert.equal(result.status, 201);
+    assert.equal(result.json.registration.status, 'Confirmed');
+    assert.equal(result.json.allowance.confirmedCount, index + 1);
+  }
+  assert.equal((await Registration.countDocuments({
+    user: accounts.participant1.id,
+    status: 'Confirmed'
+  })), 3);
+
+  const seatsAvailable = await createPublishedEvent(accounts.organizer, { code: 'ALLOWOPEN', capacity: 2 });
+  const capReachedWithSeats = await request(`/events/${seatsAvailable.id}/register`, {
+    token: participant1Token,
+    method: 'POST'
+  });
+  assert.equal(capReachedWithSeats.status, 201);
+  assert.equal(capReachedWithSeats.json.registration.status, 'Waiting List');
+  assert.equal(capReachedWithSeats.json.event.availableSeats, 2);
+  assert.equal(capReachedWithSeats.json.event.waitingListSize, 1);
+  assert.equal(capReachedWithSeats.json.allowance.confirmedCount, 3);
+  assert.equal(capReachedWithSeats.json.allowance.remaining, 0);
+
+  const underLimit = await request(`/events/${seatsAvailable.id}/register`, {
+    token: participant2Token,
+    method: 'POST'
+  });
+  assert.equal(underLimit.status, 201);
+  assert.equal(underLimit.json.registration.status, 'Confirmed');
+  assert.equal(underLimit.json.event.availableSeats, 1);
+  assert.equal(underLimit.json.allowance.confirmedCount, 1);
+
+  const full = await createPublishedEvent(accounts.organizer, { code: 'ALLOWFULL', capacity: 1 });
+  assert.equal((await request(`/events/${full.id}/register`, {
+    token: participant2Token,
+    method: 'POST'
+  })).json.registration.status, 'Confirmed');
+  const fullWaitlist = await request(`/events/${full.id}/register`, {
+    token: participant1Token,
+    method: 'POST'
+  });
+  assert.equal(fullWaitlist.status, 201);
+  assert.equal(fullWaitlist.json.registration.status, 'Waiting List');
+  assert.equal(fullWaitlist.json.event.availableSeats, 0);
+  assert.equal((await request(`/events/${seatsAvailable.id}/registration`, {
+    token: participant1Token
+  })).json.allowance.confirmedCount, 3);
+
+  const withdrawWaitlist = await request(`/events/${seatsAvailable.id}/register`, {
+    token: participant1Token,
+    method: 'DELETE'
+  });
+  assert.equal(withdrawWaitlist.status, 200);
+  assert.equal(withdrawWaitlist.json.registration.status, 'Withdrawn');
+  assert.equal(withdrawWaitlist.json.event.waitingListSize, 0);
+  assert.equal(withdrawWaitlist.json.allowance.confirmedCount, 3);
+
+  const withdrawConfirmed = await request(`/events/${confirmedEvents[0].id}/register`, {
+    token: participant1Token,
+    method: 'DELETE'
+  });
+  assert.equal(withdrawConfirmed.status, 200);
+  assert.equal(withdrawConfirmed.json.allowance.confirmedCount, 2);
+  assert.equal(withdrawConfirmed.json.allowance.remaining, 1);
+  assert.equal(await Registration.countDocuments({
+    _id: withdrawConfirmed.json.registration._id,
+    status: 'Withdrawn'
+  }), 1);
+
+  const newlyEligible = await createPublishedEvent(accounts.organizer, { code: 'ALLOWNEW', capacity: 2 });
+  const confirmationAfterWithdrawal = await request(`/events/${newlyEligible.id}/register`, {
+    token: participant1Token,
+    method: 'POST'
+  });
+  assert.equal(confirmationAfterWithdrawal.json.registration.status, 'Confirmed');
+  assert.equal(confirmationAfterWithdrawal.json.allowance.confirmedCount, 3);
+});
+
+test('invalid, inactive, non-participant, and cross-user requests do not mutate registrations', {
+  skip: !process.env.MONGODB_TEST_URI
+}, async (t) => {
+  const { accounts, request, login } = await createContext(t);
+  const participant1Token = await login(accounts.participant1);
+  const participant2Token = await login(accounts.participant2);
+  const participant5Token = await login(accounts.participant5);
+  const organizerToken = await login(accounts.organizer);
+  const event = await createPublishedEvent(accounts.organizer, { code: 'REGVALID1' });
+  const competition = await createPublishedEvent(accounts.organizer, {
+    code: 'REGVALID2',
+    format: 'Competition'
+  });
+  const draft = await createPublishedEvent(accounts.organizer, {
+    code: 'REGVALID3',
+    status: 'draft'
+  });
+  const notOpen = await createPublishedEvent(accounts.organizer, {
+    code: 'REGVALID4',
+    opensAt: new Date(opening.getTime() + 60_000),
+    closesAt: new Date(closing.getTime() + 60_000)
+  });
+  const confirmed = await request(`/events/${event.id}/register`, {
+    token: participant1Token,
+    method: 'POST'
+  });
+  assert.equal(confirmed.status, 201);
+  assert.equal((await request('/events/not-an-object-id/registration', {
+    token: participant2Token
+  })).status, 400);
+
+  assert.equal((await request(`/events/${competition.id}/register`, {
+    token: participant2Token,
+    method: 'POST'
+  })).status, 400);
+  assert.equal((await request(`/events/${draft.id}/register`, {
+    token: participant2Token,
+    method: 'POST'
+  })).status, 404);
+  assert.equal((await request(`/events/${notOpen.id}/register`, {
+    token: participant2Token,
+    method: 'POST'
+  })).status, 409);
+  assert.equal((await request(`/events/${event.id}/register`, {
+    token: organizerToken,
+    method: 'POST'
+  })).status, 403);
+  assert.equal((await request(`/events/${event.id}/register`, {
+    token: participant2Token,
+    method: 'DELETE'
+  })).status, 404);
+
+  await User.updateOne({ _id: accounts.participant5.id }, { $set: { status: 'Suspended' } });
+  assert.equal((await request(`/events/${event.id}/register`, {
+    token: participant5Token,
+    method: 'POST'
+  })).status, 403);
+
+  const festival = await Festival.findOne();
+  festival.festivalClock = closing;
+  await festival.save();
+  assert.equal((await request(`/events/${event.id}/register`, {
+    token: participant2Token,
+    method: 'POST'
+  })).status, 409);
+  assert.equal(await Registration.countDocuments({ event: event.id }), 1);
+  assert.equal(await Registration.countDocuments({ event: competition.id }), 0);
+  assert.equal(await Registration.countDocuments({ event: draft.id }), 0);
+  assert.equal(await Registration.countDocuments({ event: notOpen.id }), 0);
 });
 
 test('organizers delete only their own pre-opening events without registration history', {

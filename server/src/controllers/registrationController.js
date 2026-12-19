@@ -4,15 +4,16 @@ import {
   listMyRegistrations,
   registerForEvent
 } from '../services/registrationService.js';
+import { getConfirmedEntryUsage } from '../services/registrationStatsService.js';
 
 export async function register(req, res) {
   const result = await registerForEvent(req.params.eventId, req.user.id);
-  res.status(201).json({ ...result, message: 'You have successfully registered for this event!' });
+  res.status(201).json(result);
 }
 
 export async function cancel(req, res) {
   const result = await cancelEventRegistration(req.params.eventId, req.user.id);
-  res.json({ ...result, message: 'Your event registration has been cancelled successfully.' });
+  res.json(result);
 }
 
 export async function status(req, res) {
@@ -20,5 +21,9 @@ export async function status(req, res) {
 }
 
 export async function myRegistrations(req, res) {
-  res.json({ registrations: await listMyRegistrations(req.user.id) });
+  const [registrations, allowance] = await Promise.all([
+    listMyRegistrations(req.user.id),
+    getConfirmedEntryUsage(req.user.id)
+  ]);
+  res.json({ registrations, allowance });
 }

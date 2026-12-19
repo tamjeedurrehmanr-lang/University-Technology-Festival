@@ -8,6 +8,10 @@ import {
   updateOrganizerEvent
 } from '../services/eventService.js';
 import { publicUser } from '../services/authService.js';
+import {
+  listOrganizerEventRegistrations,
+  withdrawOrganizerRegistration
+} from '../services/organizerRegistrationService.js';
 
 export async function dashboard(req, res) {
   res.json({ user: publicUser(req.user), ...(await getOrganizerDashboard(req.user)) });
@@ -38,4 +42,17 @@ export async function publishEvent(req, res) {
 
 export async function unpublishEvent(req, res) {
   res.json({ event: await unpublishOrganizerEvent(req.params.id, req.user.id) });
+}
+
+export async function eventRegistrations(req, res) {
+  res.json(await listOrganizerEventRegistrations(req.params.eventId, req.user.id));
+}
+
+export async function withdrawRegistration(req, res) {
+  res.json(await withdrawOrganizerRegistration(
+    req.params.eventId,
+    req.params.registrationId,
+    req.user.id,
+    req.body
+  ));
 }

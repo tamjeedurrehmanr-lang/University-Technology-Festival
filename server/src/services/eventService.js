@@ -4,20 +4,44 @@ import Registration from '../models/Registration.js';
 import HttpError from '../utils/HttpError.js';
 import { assertWorkshopOverlap, eventState, isEventDateInFestival } from '../utils/festival.js';
 import { schemas } from '../utils/validationSchemas.js';
+import {
+  getRegistrationCountsByEvent,
+  getRegistrationCountsForEvent
+} from './registrationStatsService.js';
 import { runAtomicMutation } from './atomicMutation.js';
 import { withFestivalMutationLock } from './festivalMutationLock.js';
 import { getFestival } from './festivalService.js';
 
-export function eventView(event, clock) {
+export function eventView(event, clock, registrationCounts = {}) {
   const value = event.toObject();
-  const registeredCount = Number(value.registeredCount || 0);
+  const registeredCount = Number(registrationCounts.confirmedCount || 0);
+  const waitingListCount = Number(registrationCounts.waitingListCount || 0);
   return {
     ...value,
     registeredCount,
-    availableSeats: Math.max(0, Number(value.capacity) - registeredCount),
+    confirmedRegistrationCount: registeredCount,
+    waitingListCount,
+    waitingListSize: waitingListCount,
+    registrationHistoryCount: Number(registrationCounts.registrationHistoryCount || 0),
+    availableSeats: Number(value.capacity) - registeredCount,
     organizerName: event.organizer?.name || 'Festival Organizer',
     state: eventState(event, clock)
   };
+}
+
+export async function eventViewWithRegistrationCounts(event, clock, session) {
+  if (!event) return null;
+  const counts = await getRegistrationCountsForEvent(event._id, session);
+  return eventView(event, clock, counts);
+}
+
+async function eventViewsWithRegistrationCounts(events, clock) {
+  const countsByEvent = await getRegistrationCountsByEvent(events.map((event) => event._id));
+  return events.map((event) => eventView(
+    event,
+    clock,
+    countsByEvent.get(String(event._id))
+  ));
 }
 
 function festivalDateRangeText(startDate) {
@@ -85,7 +109,8 @@ export async function listPublicEvents(filters) {
   const clock = festival?.festivalClock || new Date(0);
   const documents = await Event.find({ status: 'published' }).populate('organizer', 'name');
   const search = String(filters.search || '').trim().toLocaleLowerCase();
-  const events = documents.map((event) => eventView(event, clock)).filter((event) => {
+  const views = await eventViewsWithRegistrationCounts(documents, clock);
+  const events = views.filter((event) => {
     const matchesSearch = !search || event.title.toLocaleLowerCase().includes(search);
     return matchesSearch &&
       (!filters.format || event.format === filters.format) &&
@@ -108,7 +133,7 @@ export async function listPublicEvents(filters) {
 export async function getPublicEvent(id) {
   const festival = await getFestival();
   const event = await Event.findOne({ _id: id, status: 'published' }).populate('organizer', 'name');
-  return event ? eventView(event, festival?.festivalClock || new Date(0)) : null;
+  return event ? eventViewWithRegistrationCounts(event, festival?.festivalClock || new Date(0)) : null;
 }
 
 export async function listParticipantEvents() {
@@ -116,7 +141,7 @@ export async function listParticipantEvents() {
   const events = await Event.find({ status: 'published' }).sort({ closesAt: 1 }).populate('organizer', 'name');
   return {
     festival,
-    events: events.map((event) => eventView(event, festival?.festivalClock || new Date(0)))
+    events: await eventViewsWithRegistrationCounts(events, festival?.festivalClock || new Date(0))
   };
 }
 
@@ -124,9 +149,10 @@ export async function listOrganizerEvents(organizerId, search = '') {
   const festival = await getFestival();
   const query = String(search || '').trim().toLocaleLowerCase();
   const events = await Event.find({ organizer: organizerId }).sort({ createdAt: -1 });
-  return events.filter((event) =>
+  const filteredEvents = events.filter((event) =>
     !query || event.title.toLocaleLowerCase().includes(query) || event.code.toLocaleLowerCase().includes(query)
-  ).map((event) => eventView(event, festival?.festivalClock || new Date(0)));
+  );
+  return eventViewsWithRegistrationCounts(filteredEvents, festival?.festivalClock || new Date(0));
 }
 
 export async function createOrganizerEvent(data, organizerId) {
@@ -146,7 +172,8 @@ export async function updateOrganizerEvent(id, organizerId, changes) {
     if (!event) throw new HttpError(404, 'Owned event not found.');
     const festival = await getFestival();
     const { data, opened } = prepareEventUpdate(event, changes, festival?.festivalClock, festival?.startDate);
-    if (data.capacity < Number(event.registeredCount || 0)) {
+    const { confirmedCount } = await getRegistrationCountsForEvent(event._id);
+    if (data.capacity < confirmedCount) {
       throw new HttpError(409, 'Event capacity cannot be lower than the number of registered participants.');
     }
     if (opened) {
@@ -159,7 +186,7 @@ export async function updateOrganizerEvent(id, organizerId, changes) {
       Object.assign(event, data);
     }
     await event.save();
-    return eventView(event, festival?.festivalClock || new Date(0));
+    return eventViewWithRegistrationCounts(event, festival?.festivalClock || new Date(0));
   });
 }
 
@@ -168,7 +195,7 @@ export async function deleteOrganizerEvent(id, organizerId) {
     const event = await Event.findOne({ _id: id, organizer: organizerId });
     if (!event) throw new HttpError(404, 'Owned event not found.');
 
-    if (Number(event.registeredCount || 0) > 0 || await Registration.exists({ event: event._id })) {
+    if (await Registration.exists({ event: event._id })) {
       throw new HttpError(409, 'Events with registration history cannot be deleted.');
     }
 
@@ -228,7 +255,7 @@ async function publishEventRecord(id, ownerFilter) {
           if (session) await festival.save({ session });
           else await festival.save();
         }
-        return eventView(event, festival.festivalClock);
+        return eventViewWithRegistrationCounts(event, festival.festivalClock, session);
       },
       rollback: async () => {
         if (state.eventWriteAttempted) {
@@ -268,12 +295,12 @@ export async function unpublishOrganizerEvent(id, organizerId) {
     }
     event.status = 'draft';
     await event.save();
-    return eventView(event, festival?.festivalClock || new Date(0));
+    return eventViewWithRegistrationCounts(event, festival?.festivalClock || new Date(0));
   });
 }
 
 export async function listAdminEvents() {
   const festival = await getFestival();
   const events = await Event.find().sort({ createdAt: -1 }).populate('organizer', 'name');
-  return events.map((event) => eventView(event, festival?.festivalClock || new Date(0)));
+  return eventViewsWithRegistrationCounts(events, festival?.festivalClock || new Date(0));
 }

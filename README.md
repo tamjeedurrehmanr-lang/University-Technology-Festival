@@ -54,7 +54,9 @@ Icons are provided by Lucide React, so the project has no local image or font as
 
 Publishing and event edits are serialized across organizers. MongoDB replica sets and `mongos` use transactions for publication and festival-date locking. A standalone Community Server (the default local setup) does not support transactions; there the server uses a database-backed lock and compensating rollback for caught failures. A process or machine crash between the two document writes cannot be made fully atomic on a standalone server. Use a replica set when crash-atomic publication is required.
 
-The backend refuses to start with `NODE_ENV=production` unless the configured MongoDB deployment reports a replica-set or `mongos` topology. Registration, cancellation, publication, and festival-date changes use transactions on supported topologies; a standalone Community Server uses database-backed locks and compensating rollback for caught failures. A process or machine crash between writes cannot be made fully atomic on a standalone server. `GET /health` is a readiness check; it returns success only when MongoDB responds to a ping.
+Registration capacity and allowance are calculated from registration records while a database-backed mutation lock serializes changes. The five-minute lock lease can expire during a stalled operation. Registration history, notification creation, waiting-list promotion, team changes, and event closing use transactions on transaction-capable MongoDB topologies; standalone MongoDB uses compensating rollback for caught failures, but a process crash can still leave partial writes. Use a replica set or `mongos` for production.
+
+The backend refuses to start with `NODE_ENV=production` unless the configured MongoDB deployment reports a replica-set or `mongos` topology. Publication, festival-date changes, and multi-document team workflows use transactions on supported topologies; standalone MongoDB uses database-backed locks and compensating rollback for caught failures. Workshop registration and withdrawal use a single-document write under the shared lock. A process or machine crash between multiple writes cannot be made fully atomic on a standalone server. `GET /health` is a readiness check; it returns success only when MongoDB responds to a ping.
 
 Authentication rate limiting currently uses an in-memory store (30 requests per 15 minutes per client IP). Keep one backend instance unless a shared rate-limit store is configured before scaling horizontally. The Express proxy trust setting assumes one trusted reverse proxy, as on the documented Render setup.
 
@@ -89,6 +91,8 @@ Remove-Item Env:\MONGODB_TEST_URI
 
 The tests do not write to the database named in the URI; they create disposable uniquely named test databases.
 
+The registration-foundation migration is also restricted to `MONGODB_TEST_URI` and refuses database names without `test`. It backfills legacy registration fields and removes the old full `(user, event)` unique index only in that dedicated test database. Run `npm run migrate:registration-foundation --workspace=server` only against disposable test data; production rollout requires a separately reviewed backup and migration plan.
+
 ## Environment variables
 
 ### Server (`server/.env`)
@@ -101,6 +105,7 @@ The tests do not write to the database named in the URI; they create disposable 
 | `JWT_SECRET` | Yes | Private token-signing secret, minimum 32 characters |
 | `JWT_EXPIRES_IN` | No | JWT lifetime; defaults to `8h` |
 | `CLIENT_ORIGIN` | No | Permitted client origin; defaults to `http://localhost:5173` |
+| `CRON_SECRET` | Required for scheduled lifecycle endpoint | Private bearer token used only by the scheduled event-closing request |
 | `SEED_DEVELOPMENT_DATA` | Required for seed | Must be `true` to opt in to development-only seed data |
 | `ADMIN_NAME` | For seed | Initial Admin display name |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | For seed | Initial Admin login |
@@ -122,13 +127,21 @@ Replace all example credentials with unique strong values. Keep `SEED_DEVELOPMEN
 - **Server MVC:** Route modules declare the existing API paths; controllers handle HTTP, services contain business logic, models define MongoDB records, and middleware handles authentication, role checks, validation, and errors.
 - **Security and rules:** Passwords are bcrypt-hashed, JWT routes enforce roles, public registration creates Participants only, authentication is rate-limited, and event publishing/overlap rules are enforced server-side.
 
-### Participant event registration
+### Participant registration, waitlist, and notifications
 
 Published event details include the registration window, event date and hours, venue, organizer, capacity, available seats, fee, and optional banner. New events created by Organizers require an event date, start/end time, and venue; those dates must fall within the three festival days. Older event records without schedule details remain readable and display “To be announced.”
 
-Participant registrations are stored in the `registrations` collection with a unique `(user, event)` index and `Registered` / `Cancelled` status. `events.registeredCount` is the authoritative capacity counter; available seats are computed from capacity minus active registrations. Cancellations preserve history and restore a seat. A cancelled user/event record cannot be reactivated or registered again. The stored festival clock enforces registration and cancellation deadlines on the server. Registration requires an authenticated Participant account.
+Individual Workshop registrations are stored as historical entries in the existing `registrations` collection; Competition entries are team-based. Each entry preserves its ID, server-generated submission/confirmation timestamps, and division-at-submission snapshot. The legacy `Registered` / `Cancelled` fields and API response shape remain for existing screens. The legacy `events.registeredCount` field is not authoritative or updated: confirmed registrations and waiting-list entries are counted from registration records, and available seats equal capacity minus confirmed entries. A participant may have at most three confirmed entries across the festival; waiting-list entries do not consume that limit.
 
-The Participant Dashboard shows event and registration totals, upcoming active registrations, cancelled history, and cancellation actions. Event-detail pages show the registration action and its current state. Confirmation and status updates are handled without a manual page refresh.
+Waiting lists sort by Division A, B, then C, followed by the precise submission timestamp and a stable entry-ID tie-breaker. Promotion keeps the original entry ID and submission time, records a new confirmation time, checks the entire team's active roster and every member's allowance, and skips blocked entries without changing their queue position. Confirmed and waiting-list withdrawals preserve history; a fresh Workshop submission receives a new entry ID and priority. Captain withdrawal unlocks a Competition team, and an event owner can withdraw an entry only with a reason. Event closing expires outstanding invitations and waiting-list entries while preserving confirmed entries.
+
+Persistent notifications are recipient-scoped, deduplicated by unique action keys, paginated, and support read/unread filtering, individual acknowledgement, mark-all-read, and unread counts. The participant dashboard includes registration history, team/invitation summaries, and recent notifications. Organizers have an owner-scoped registration report and reason-required withdrawal; Admins can inspect registration reports for all events.
+
+The persisted festival clock is the server-side source for event-open/closed decisions. Advancing it processes every crossed closing time in closing-time/event-code order. The Express server retries lifecycle work every minute, and the Vercel scheduled endpoint can run the same idempotent processor. The clock itself is manually advanced by an Admin; it is not an autonomous wall-clock display.
+
+Competition teams contain 2–4 accepted participants including the captain. Captains can invite registered participants by email; invitees can accept or decline, invitations can be revoked, and invitation history is retained. These invitations are in-app; outbound email delivery is not configured. A participant may join teams across different Competitions but only one team per Competition. Creating or joining a team expires that participant's other pending invitations for the same Competition. A team registration stores one entry with the captain and roster snapshots, consumes one Competition seat, and locks its roster whether Confirmed or Waiting List. Every member of a Confirmed entry consumes one of their three festival-wide confirmed-entry allowances; a team waits if the event is full or any member has exhausted that allowance. The event-detail page and Participant Dashboard expose team and invitation controls. The organizer registration page displays capacity, confirmed entries, division-prioritized waiting-list entries, member allowance blockers, and registration history.
+
+The Participant Dashboard shows confirmed and waiting-list registrations, remaining confirmed-entry allowance, upcoming entries, withdrawn history, capacity, team/invitation summaries, and recent notifications. Event-detail pages show confirmed seats, available seats, waiting-list size, allowance, and current registration status. Organizers see capacity and registration details only for their own events. Admins see festival-wide statistics and read-only event registration reports. Confirmation and status updates are handled without a manual page refresh.
 
 Organizers can delete their own draft events or published events before registration opens, provided no registration history exists. Events with registrations (including cancelled registrations) and published events whose registration window has opened are retained.
 
@@ -141,13 +154,26 @@ Existing API paths are preserved:
 - `GET /api/participant/dashboard`, `PATCH /api/users/me`
 - `GET /api/events/:eventId/registration` (Participant)
 - `POST /api/events/:eventId/register` (Participant)
-- `DELETE /api/events/:eventId/register` (Participant)
+- `DELETE /api/events/:eventId/register` (Participant; preserves history and processes the waitlist)
 - `GET /api/users/my-registrations` (Participant)
+- `GET /api/teams`, `POST /api/teams`, `GET /api/teams/:teamId` (Participant)
+- `GET` and `POST /api/teams/:teamId/invitations` (captain)
+- `POST /api/teams/:teamId/leave`, `PATCH /api/teams/:teamId/captain` (Participant; membership rules apply)
+- `GET /api/teams/:teamId/registration`, `POST /api/teams/:teamId/register`, `DELETE /api/teams/:teamId/register` (captain submits or withdraws a team entry)
+- `GET /api/team-invitations/received`
+- `POST /api/team-invitations/:invitationId/accept`, `POST /api/team-invitations/:invitationId/decline`, and `DELETE /api/team-invitations/:invitationId` (recipient/captain authorization applies)
 - `GET /api/organizer/dashboard`, `GET /api/organizer/events`
 - `POST /api/organizer/events`, `PATCH /api/organizer/events/:id`
 - `DELETE /api/organizer/events/:id` (Organizer; pre-opening events without registration history)
 - `POST /api/organizer/events/:id/publish`, `POST /api/organizer/events/:id/unpublish`
+- `GET /api/organizer/events/:eventId/registrations` (event owner only)
+- `POST /api/organizer/events/:eventId/registrations/:registrationId/withdraw` (event owner; requires a reason)
 - `GET /api/admin/dashboard`, `GET /api/admin/events`, `PUT /api/admin/festival`
+- `GET /api/admin/events/:eventId/registrations` (Admin, read-only)
+- `GET /api/notifications?page=1&limit=20&unreadOnly=true` (authenticated recipient; `readOnly=true` filters read notifications)
+- `GET /api/notifications/unread-count`
+- `PATCH /api/notifications/:notificationId/read`, `PATCH /api/notifications/read-all`
+- `GET /api/maintenance/close-events` (scheduled caller only; requires `Authorization: Bearer $CRON_SECRET`)
 - `POST /api/admin/users`, `GET /api/admin/users`, `GET /api/judge/me`
 
 ## Tests and production
@@ -171,7 +197,10 @@ Configure these Vercel project environment variables before deployment:
 - `NODE_ENV=production`
 - `JWT_EXPIRES_IN` — optional; the default is `8h`.
 - `CLIENT_ORIGIN` — optional same-origin deployment value.
+- `CRON_SECRET` — unique random secret for the scheduled `/api/maintenance/close-events` request. Vercel sends it as a bearer token; do not expose it to the frontend.
 - `SEED_DEVELOPMENT_DATA=false`
+
+`vercel.json` schedules lifecycle processing every minute. The deployment's Vercel plan must permit that cron frequency; otherwise configure an external scheduler to call the same HTTPS path with the `CRON_SECRET` bearer token. A missing secret makes the endpoint return `503`, and an incorrect one returns `401`.
 
 Set these in the Vercel project's **Settings → Environment Variables** for the **Production** environment, then redeploy. Vercel does not automatically upload `server/.env`. The production Atlas database must also contain the account you intend to sign in with; accounts created by the local development seed exist only in the database named by the local `MONGODB_URI`. The development seed cannot be run in production.
 

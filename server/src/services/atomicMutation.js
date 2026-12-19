@@ -2,10 +2,21 @@ import mongoose from 'mongoose';
 import HttpError from '../utils/HttpError.js';
 import { isTransactionCapableTopology } from '../config/database.js';
 
+let topologyCheck;
+
 async function mongoSupportsTransactions() {
-  const hello = await mongoose.connection.db.admin().command({ hello: 1 });
-  return isTransactionCapableTopology(hello);
+  if (!topologyCheck) {
+    topologyCheck = mongoose.connection.db.admin().command({ hello: 1 })
+      .then(isTransactionCapableTopology)
+      .catch((error) => {
+        topologyCheck = undefined;
+        throw error;
+      });
+  }
+  return topologyCheck;
 }
+
+mongoose.connection.on('disconnected', () => { topologyCheck = undefined; });
 
 export async function runAtomicMutation({
   mutate,

@@ -16,6 +16,9 @@ export async function authenticate(req, res, next) {
   try {
     const user = await User.findById(payload.sub).select('-password');
     if (!user) return res.status(401).json({ message: 'Account no longer exists.' });
+    if (user.status && user.status !== 'Active') {
+      return res.status(403).json({ message: 'This account is not active. Contact an administrator.' });
+    }
     req.user = user;
     return next();
   } catch (error) {

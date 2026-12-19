@@ -9,6 +9,7 @@ import { getAdminDashboard, saveFestivalSettings } from '../services/festivalSer
 import { getAdminEvents, publishAdminEvent } from '../services/eventService.js';
 import { errorMessage } from '../services/api.js';
 import { formatClock, formatDate, pktIso, stateClass, toPktInput } from '../utils/format.js';
+import { Link } from 'react-router-dom';
 
 export default function AdminDashboard() {
   const [data, setData] = useState(null);
@@ -124,6 +125,14 @@ export default function AdminDashboard() {
           <Panel title="Accounts by role"><div className="mini-stat-list">{userStats.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}</div></Panel>
           <Panel title="Festival events"><div className="mini-stat-list">{eventStats.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}</div></Panel>
         </div>
+        <Panel title="Festival-wide registrations">
+          <div className="mini-stat-list">
+            <div><span>Confirmed entries</span><strong>{data.registrationStats.confirmedCount}</strong></div>
+            <div><span>Waiting-list entries</span><strong>{data.registrationStats.waitingListCount}</strong></div>
+            <div><span>Available published-event seats</span><strong>{data.registrationStats.availableSeats} / {data.registrationStats.capacity}</strong></div>
+            <div><span>All historical entries</span><strong>{data.registrationStats.historyCount}</strong></div>
+          </div>
+        </Panel>
         <Panel title="Event records">
           {events.length ? (
             <div className="managed-list">
@@ -139,9 +148,11 @@ export default function AdminDashboard() {
                       </span>
                     </div>
                     <small>{event.organizerName} · Closes {formatDate(event.closesAt)}</small>
+                    <small>Capacity {event.capacity} · Confirmed {event.confirmedRegistrationCount} · Available {event.availableSeats} · Waiting list {event.waitingListSize}</small>
                   </div>
-                  {event.status === 'draft' && (
-                    <div className="managed-actions">
+                  <div className="managed-actions">
+                    <Link className="button button-outline button-small" to={`/admin/events/${event._id}/registrations`}>Registrations</Link>
+                    {event.status === 'draft' && (
                       <button
                         type="button"
                         className="button button-accent button-small"
@@ -150,8 +161,8 @@ export default function AdminDashboard() {
                       >
                         {publishingEventId === event._id ? 'Publishing…' : 'Publish'}
                       </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </article>
               ))}
             </div>

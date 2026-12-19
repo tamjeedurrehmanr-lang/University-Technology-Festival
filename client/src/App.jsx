@@ -16,6 +16,7 @@ import AdminDashboard from './pages/AdminDashboard.jsx';
 import UsersPage from './pages/UsersPage.jsx';
 import JudgeIdentityPage from './pages/JudgeIdentityPage.jsx';
 import NotFoundPage from './pages/NotFoundPage.jsx';
+import EventRegistrationsPage from './pages/EventRegistrationsPage.jsx';
 import { roleHome } from './utils/routes.js';
 
 export default function App() {
@@ -39,7 +40,9 @@ export default function App() {
         <Route path="profile" element={protectedPage('Participant', <MyProfilePage />)} />
         <Route path="organizer" element={protectedPage('Organizer', <OrganizerDashboard />)} />
         <Route path="manage-events" element={protectedPage('Organizer', <ManageEventsPage />)} />
+        <Route path="manage-events/:eventId/registrations" element={protectedPage('Organizer', <EventRegistrationsPage />)} />
         <Route path="admin" element={protectedPage('Admin', <AdminDashboard />)} />
+        <Route path="admin/events/:eventId/registrations" element={protectedPage('Admin', <EventRegistrationsPage readOnly />)} />
         <Route path="users" element={protectedPage('Admin', <UsersPage />)} />
         <Route path="judge" element={protectedPage('Judge', <JudgeIdentityPage />)} />
         <Route path="*" element={<NotFoundPage />} />

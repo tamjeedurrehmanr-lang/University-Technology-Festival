@@ -20,4 +20,9 @@ const eventSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 eventSchema.index({ status: 1, closesAt: 1 });
+eventSchema.index({ organizer: 1, createdAt: -1 }, { name: 'events_by_organizer_and_creation' });
+eventSchema.index(
+  { status: 1, format: 1, opensAt: 1, closesAt: 1 },
+  { name: 'events_by_publication_format_and_window' }
+);
 export default mongoose.model('Event', eventSchema);

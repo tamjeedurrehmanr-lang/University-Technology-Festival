@@ -9,6 +9,12 @@ export const cancelEventRegistration = (id) => api.delete(`/events/${id}/registe
 export const getMyRegistrations = () => api.get('/users/my-registrations').then(({ data }) => data.registrations);
 export const getOrganizerEvents = (search) =>
   api.get('/organizer/events', { params: { search: search.trim() } }).then(({ data }) => data.events);
+export const getOrganizerEventRegistrations = (eventId) =>
+  api.get(`/organizer/events/${eventId}/registrations`).then(({ data }) => data);
+export const getAdminEventRegistrations = (eventId) =>
+  api.get(`/admin/events/${eventId}/registrations`).then(({ data }) => data);
+export const withdrawOrganizerRegistration = (eventId, registrationId, reason) =>
+  api.post(`/organizer/events/${eventId}/registrations/${registrationId}/withdraw`, { reason }).then(({ data }) => data);
 export const createOrganizerEvent = (event) => api.post('/organizer/events', event);
 export const updateOrganizerEvent = (id, event) => api.patch(`/organizer/events/${id}`, event);
 export const deleteOrganizerEvent = (id) => api.delete(`/organizer/events/${id}`).then(({ data }) => data);

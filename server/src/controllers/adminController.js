@@ -2,6 +2,7 @@ import { getAdminDashboard } from '../services/dashboardService.js';
 import { listAdminEvents, publishAdminEvent } from '../services/eventService.js';
 import { updateFestivalSettings } from '../services/festivalService.js';
 import { createStaffUser, listUsers } from '../services/userService.js';
+import { listAdminEventRegistrations } from '../services/organizerRegistrationService.js';
 
 export async function dashboard(req, res) {
   res.json(await getAdminDashboard());
@@ -26,4 +27,8 @@ export async function createUser(req, res) {
 
 export async function users(req, res) {
   res.json({ users: await listUsers(req.query) });
+}
+
+export async function eventRegistrations(req, res) {
+  res.json(await listAdminEventRegistrations(req.params.eventId));
 }

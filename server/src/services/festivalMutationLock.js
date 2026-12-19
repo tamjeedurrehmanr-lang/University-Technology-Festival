@@ -5,31 +5,36 @@ import HttpError from '../utils/HttpError.js';
 
 const festivalMutationLockId = new mongoose.Types.ObjectId('ffffffffffffffffffffffff');
 const lockDurationMs = 5 * 60 * 1000;
+const lockRetryIntervalMs = 25;
 
-export async function withFestivalMutationLock(operation) {
+export async function withFestivalMutationLock(operation, { waitForLock = false, waitTimeoutMs = 10_000 } = {}) {
   const token = randomUUID();
-  const now = new Date();
   let acquired = false;
-  try {
-    const lock = await OrganizerLock.findOneAndUpdate(
-      {
-        _id: festivalMutationLockId,
-        $or: [{ lockedUntil: null }, { lockedUntil: { $lt: now } }]
-      },
-      {
-        $set: { token, lockedUntil: new Date(now.getTime() + lockDurationMs) }
-      },
-      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
-    );
-    if (!lock || lock.token !== token) {
-      throw new HttpError(409, 'Another festival event update is in progress. Please retry.');
+  const deadline = Date.now() + (waitForLock ? waitTimeoutMs : 0);
+  while (!acquired) {
+    const now = new Date();
+    try {
+      const lock = await OrganizerLock.findOneAndUpdate(
+        {
+          _id: festivalMutationLockId,
+          $or: [{ lockedUntil: null }, { lockedUntil: { $lt: now } }]
+        },
+        {
+          $set: { token, lockedUntil: new Date(now.getTime() + lockDurationMs) }
+        },
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
+      );
+      acquired = Boolean(lock && lock.token === token);
+    } catch (error) {
+      if (error.code !== 11000) throw error;
     }
-    acquired = true;
-  } catch (error) {
-    if (error.code === 11000) {
-      throw new HttpError(409, 'Another festival event update is in progress. Please retry.');
+
+    if (!acquired) {
+      if (!waitForLock || Date.now() >= deadline) {
+        throw new HttpError(409, 'Another festival event update is in progress. Please retry.');
+      }
+      await new Promise((resolve) => setTimeout(resolve, lockRetryIntervalMs));
     }
-    throw error;
   }
 
   try {

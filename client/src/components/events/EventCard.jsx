@@ -14,6 +14,13 @@ export default function EventCard({ event }) {
         <span className="format-tag">{event.format}</span>
         <span>PKR {Number(event.fee).toLocaleString('en-PK')}</span>
       </div>
+      {event.format === 'Workshop' && (
+        <p className="event-card-registration-stats">
+          {event.confirmedRegistrationCount ?? event.registeredCount ?? 0} confirmed
+          {' · '}{event.availableSeats} seats
+          {' · '}{event.waitingListSize ?? event.waitingListCount ?? 0} waiting
+        </p>
+      )}
       <div className="event-card-bottom">
         <span><Clock3 size={14} /> Closes {formatDate(event.closesAt)}</span>
         <ArrowRight size={17} />

@@ -4,6 +4,7 @@ import HttpError from '../utils/HttpError.js';
 import { isEventDateInFestival, validateClockPrecision, validateFestivalDates } from '../utils/festival.js';
 import { schemas } from '../utils/validationSchemas.js';
 import { withFestivalMutationLock } from './festivalMutationLock.js';
+import { processFestivalLifecycleAtClock } from './registrationLifecycleService.js';
 
 export const getFestival = () => Festival.findOne().sort({ createdAt: 1 });
 
@@ -54,6 +55,7 @@ export async function updateFestivalSettings(data) {
       ? Object.assign(festival, data)
       : new Festival({ ...data, profileId: `UTF-${data.startDate.slice(0, 4)}` });
     await updated.save();
+    await processFestivalLifecycleAtClock(updated.festivalClock, { lock: false });
     return updated;
   });
 }

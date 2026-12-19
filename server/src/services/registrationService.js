@@ -1,24 +1,81 @@
+import mongoose from 'mongoose';
 import Event from '../models/Event.js';
 import Registration from '../models/Registration.js';
+import Notification from '../models/Notification.js';
+import User from '../models/User.js';
 import HttpError from '../utils/HttpError.js';
-import { eventView } from './eventService.js';
-import { runAtomicMutation } from './atomicMutation.js';
+import { eventView, eventViewWithRegistrationCounts } from './eventService.js';
 import { withFestivalMutationLock } from './festivalMutationLock.js';
 import { getFestival } from './festivalService.js';
+import { runAtomicMutation } from './atomicMutation.js';
+import { createNotification } from './notificationService.js';
+import { promoteEventWaitlistLocked } from './registrationLifecycleService.js';
+import {
+  getConfirmedEntryUsage,
+  getRegistrationCountsByEvent,
+  getRegistrationCountsForEvent
+} from './registrationStatsService.js';
 
-function registrationView(registration, event, clock) {
+function registrationView(registration, eventInfo) {
+  const status = registration.status || (registration.registrationStatus === 'Registered' ? 'Confirmed' : 'Withdrawn');
+  const captain = registration.originalCaptain;
   return {
     _id: registration._id,
-    registrationStatus: registration.registrationStatus,
-    registeredAt: registration.registeredAt,
-    cancelledAt: registration.cancelledAt,
-    event: eventView(event, clock)
+    registrationStatus: status === 'Confirmed' ? 'Registered' : status === 'Withdrawn' ? 'Cancelled' : status,
+    status,
+    entryType: registration.entryType || 'Individual',
+    submittedAt: registration.submittedAt || registration.registeredAt,
+    confirmedAt: registration.confirmedAt || null,
+    withdrawnAt: registration.withdrawnAt || registration.cancelledAt || null,
+    eventCodeSnapshot: registration.eventCodeSnapshot || eventInfo?.code || null,
+    divisionSnapshot: registration.divisionSnapshot || null,
+    team: registration.team && typeof registration.team === 'object'
+      ? { _id: registration.team._id, name: registration.team.name, code: registration.team.code }
+      : registration.team || null,
+    originalCaptain: captain && typeof captain === 'object'
+      ? { _id: captain._id, name: captain.name }
+      : captain || null,
+    originalTeamRoster: (registration.originalTeamRoster || []).map((member) => ({
+      participantId: member.participant?._id || member.participant,
+      name: member.name,
+      university: member.university,
+      division: member.division
+    })),
+    registeredAt: registration.submittedAt || registration.registeredAt,
+    cancelledAt: registration.withdrawnAt || registration.cancelledAt,
+    event: eventInfo
+  };
+}
+
+function userEventFilter(eventId, userId) {
+  return {
+    event: eventId,
+    $or: [
+      { participant: userId },
+      { user: userId },
+      { 'originalTeamRoster.participant': userId }
+    ]
+  };
+}
+
+function activeRegistrationFilter(eventId, userId) {
+  return {
+    event: eventId,
+    $or: [
+      { participant: userId, status: { $in: ['Confirmed', 'Waiting List'] } },
+      { 'originalTeamRoster.participant': userId, status: { $in: ['Confirmed', 'Waiting List'] } },
+      { user: userId, status: { $exists: false }, registrationStatus: 'Registered' }
+    ]
   };
 }
 
 function requireFestivalClock(festival) {
   if (!festival) throw new HttpError(409, 'Festival settings must be configured before registering for events.');
   return new Date(festival.festivalClock);
+}
+
+function validateEventId(eventId) {
+  if (!mongoose.isValidObjectId(eventId)) throw new HttpError(400, 'Invalid event ID.');
 }
 
 function validateRegistrationWindow(event, clock) {
@@ -32,204 +89,277 @@ function duplicateRegistrationError(error) {
   throw error;
 }
 
-function applySession(query, session) {
-  return session ? query.session(session) : query;
-}
-
-async function loadEvent(eventId, session) {
-  return applySession(Event.findById(eventId).populate('organizer', 'name'), session);
-}
-
 export async function getEventRegistration(eventId, userId) {
+  validateEventId(eventId);
   const festival = await getFestival();
   const clock = requireFestivalClock(festival);
   const event = await Event.findOne({ _id: eventId, status: 'published' }).populate('organizer', 'name');
   if (!event) throw new HttpError(404, 'Published event not found.');
-  const registration = await Registration.findOne({ user: userId, event: eventId });
-  const eventInfo = eventView(event, clock);
-  const canCancel = registration?.registrationStatus === 'Registered' && clock < event.closesAt;
+  const [registration, activeRegistration, allowance, counts] = await Promise.all([
+    Registration.findOne(userEventFilter(eventId, userId))
+      .sort({ submittedAt: -1, registeredAt: -1, createdAt: -1 })
+      .populate('team', 'name code status')
+      .populate('originalCaptain', 'name'),
+    Registration.findOne(activeRegistrationFilter(eventId, userId)).select('_id status entryType'),
+    getConfirmedEntryUsage(userId),
+    getRegistrationCountsForEvent(event._id)
+  ]);
+  const eventInfo = eventView(event, clock, counts);
+  const canCancel = event.format === 'Workshop'
+    && Boolean(activeRegistration)
+    && (!activeRegistration.entryType || activeRegistration.entryType === 'Individual')
+    && clock < event.closesAt;
   return {
-    registration: registration ? registrationView(registration, event, clock) : null,
+    registration: registration ? registrationView(registration, eventInfo) : null,
     event: eventInfo,
-    canRegister: !registration && eventInfo.state === 'Open' && eventInfo.availableSeats > 0,
-    canCancel
+    canRegister: event.format === 'Workshop' && !activeRegistration && eventInfo.state === 'Open',
+    canCancel,
+    allowance
   };
 }
 
 export async function listMyRegistrations(userId) {
   const festival = await getFestival();
   const clock = festival?.festivalClock || new Date(0);
-  const registrations = await Registration.find({ user: userId })
-    .sort({ registeredAt: -1, createdAt: -1 })
-    .populate({ path: 'event', populate: { path: 'organizer', select: 'name' } });
-  return registrations
-    .filter((registration) => registration.event)
-    .map((registration) => registrationView(registration, registration.event, clock));
+  const registrations = await Registration.find({
+    $or: [
+      { participant: userId },
+      { user: userId },
+      { 'originalTeamRoster.participant': userId }
+    ]
+  })
+    .sort({ submittedAt: -1, registeredAt: -1, createdAt: -1 })
+    .populate({ path: 'event', populate: { path: 'organizer', select: 'name' } })
+    .populate('team', 'name code status')
+    .populate('originalCaptain', 'name');
+  const validRegistrations = registrations.filter((registration) => registration.event);
+  const countsByEvent = await getRegistrationCountsByEvent(
+    validRegistrations.map((registration) => registration.event._id)
+  );
+  return validRegistrations.map((registration) => registrationView(
+    registration,
+    eventView(registration.event, clock, countsByEvent.get(String(registration.event._id)))
+  ));
 }
 
 export async function registerForEvent(eventId, userId) {
+  validateEventId(eventId);
   return withFestivalMutationLock(async () => {
     const festival = await getFestival();
     const clock = requireFestivalClock(festival);
-    const currentEvent = await Event.findOne({ _id: eventId, status: 'published' });
+    const currentEvent = await Event.findOne({ _id: eventId, status: 'published' })
+      .populate('organizer', 'name');
     validateRegistrationWindow(currentEvent, clock);
-
-    const existing = await Registration.findOne({ user: userId, event: eventId });
-    if (existing) {
-      throw new HttpError(409, existing.registrationStatus === 'Cancelled'
-        ? 'This registration was cancelled and cannot be reactivated.'
-        : 'You have already registered for this event.');
+    if (currentEvent.format !== 'Workshop') {
+      throw new HttpError(400, 'Individual registrations are only available for Workshop events.');
     }
 
-    const state = {
-      eventId: null,
-      registrationId: null,
-      eventIncremented: false,
-      registrationWriteAttempted: false
-    };
+    const existing = await Registration.findOne(activeRegistrationFilter(eventId, userId));
+    if (existing) {
+      throw new HttpError(409, 'You have already registered for this event.');
+    }
+    const participant = await User.findOne({
+      _id: userId,
+      role: 'Participant',
+      status: { $in: ['Active', null] }
+    });
+    if (!participant) throw new HttpError(404, 'Active Participant account not found.');
+    if (!['A', 'B', 'C'].includes(participant.division)) {
+      throw new HttpError(400, 'A valid division is required before registering.');
+    }
 
+    const [counts, allowance] = await Promise.all([
+      getRegistrationCountsForEvent(currentEvent._id),
+      getConfirmedEntryUsage(userId)
+    ]);
+    const status = counts.confirmedCount < currentEvent.capacity && allowance.remaining > 0
+      ? 'Confirmed'
+      : 'Waiting List';
+    const submittedAt = new Date();
+    const mutationState = { registrationId: null, notificationKey: null };
     try {
-      return await runAtomicMutation({
+      const registration = await runAtomicMutation({
         mutate: async (session) => {
-          let registrationQuery = Registration.findOne({ user: userId, event: eventId });
-          registrationQuery = applySession(registrationQuery, session);
-          if (await registrationQuery) throw new HttpError(409, 'You have already registered for this event.');
-
-          const eventQuery = Event.findOneAndUpdate({
-            _id: eventId,
-            status: 'published',
-            opensAt: { $lte: clock },
-            closesAt: { $gt: clock },
-            $expr: { $lt: [{ $ifNull: ['$registeredCount', 0] }, '$capacity'] }
-          }, { $inc: { registeredCount: 1 } }, {
-            returnDocument: 'after',
-            ...(session ? { session } : {})
-          }).populate('organizer', 'name');
-          const event = await eventQuery;
-          if (!event) {
-            const latest = await loadEvent(eventId, session);
-            validateRegistrationWindow(latest, clock);
-            if (Number(latest.registeredCount || 0) >= latest.capacity) {
-              throw new HttpError(409, 'This event is full.');
-            }
-            throw new HttpError(409, 'Registration could not be completed. Please try again.');
-          }
-
-          state.eventId = event._id;
-          state.eventIncremented = true;
-          const registration = new Registration({
+          const created = new Registration({
             user: userId,
-            event: event._id,
-            registrationStatus: 'Registered',
-            registeredAt: clock,
+            event: currentEvent._id,
+            participant: userId,
+            eventCodeSnapshot: currentEvent.code,
+            entryType: 'Individual',
+            divisionSnapshot: participant.division,
+            submittedAt,
+            confirmedAt: status === 'Confirmed' ? submittedAt : null,
+            status,
+            activeEntry: true,
+            legacyEntry: false,
+            ...(status === 'Confirmed' ? { registrationStatus: 'Registered' } : {}),
+            registeredAt: submittedAt,
             cancelledAt: null
           });
-          state.registrationId = registration._id;
-          state.registrationWriteAttempted = true;
-          await registration.save(session ? { session } : undefined);
-          return {
-            registration: registrationView(registration, event, clock),
-            event: eventView(event, clock)
-          };
+          await created.save(session ? { session } : undefined);
+          mutationState.registrationId = created._id;
+          const notification = await createNotification({
+            recipientId: userId,
+            notificationType: status === 'Confirmed' ? 'RegistrationConfirmed' : 'WaitingListJoined',
+            title: status === 'Confirmed' ? 'Workshop registration confirmed' : 'Added to the waiting list',
+            message: status === 'Confirmed'
+              ? `Your registration for ${currentEvent.title} is confirmed.`
+              : `You have joined the waiting list for ${currentEvent.title}.`,
+            dedupeKey: `registration:${created._id}:${status === 'Confirmed' ? 'confirmed' : 'waiting'}:${userId}`,
+            eventId: currentEvent._id,
+            registrationId: created._id
+          }, { session });
+          if (notification?.$locals?.createdByRequest) {
+            mutationState.notificationKey = notification.dedupeKey;
+          }
+          return created;
         },
         rollback: async () => {
-          if (state.registrationWriteAttempted) {
-            await Registration.deleteOne({ _id: state.registrationId });
+          if (mutationState.registrationId) {
+            await Registration.deleteOne({ _id: mutationState.registrationId });
           }
-          if (state.eventIncremented) {
-            const result = await Event.updateOne(
-              { _id: state.eventId, registeredCount: { $gt: 0 } },
-              { $inc: { registeredCount: -1 } }
-            );
-            if (result.matchedCount !== 1) throw new Error('The event seat count could not be restored.');
+          if (mutationState.notificationKey) {
+            await Notification.deleteOne({
+              dedupeKey: mutationState.notificationKey
+            });
           }
         }
       });
+      const [eventInfo, updatedAllowance] = await Promise.all([
+        eventViewWithRegistrationCounts(currentEvent, clock),
+        getConfirmedEntryUsage(userId)
+      ]);
+      return {
+        registration: registrationView(registration, eventInfo),
+        event: eventInfo,
+        allowance: updatedAllowance,
+        canRegister: false,
+        canCancel: clock < currentEvent.closesAt,
+        message: status === 'Confirmed'
+          ? 'Your Workshop registration is confirmed.'
+          : 'The Workshop is full or your confirmed-entry allowance is used. You have joined the waiting list.'
+      };
     } catch (error) {
       duplicateRegistrationError(error);
     }
-  });
+  }, { waitForLock: true });
 }
 
 export async function cancelEventRegistration(eventId, userId) {
+  validateEventId(eventId);
   return withFestivalMutationLock(async () => {
     const festival = await getFestival();
     const clock = requireFestivalClock(festival);
-    const currentRegistration = await Registration.findOne({ user: userId, event: eventId });
-    if (!currentRegistration) throw new HttpError(404, 'You are not registered for this event.');
-    if (currentRegistration.registrationStatus === 'Cancelled') {
-      throw new HttpError(409, 'This registration has already been cancelled.');
-    }
-
-    const currentEvent = await Event.findById(eventId);
+    const currentEvent = await Event.findById(eventId).populate('organizer', 'name');
     if (!currentEvent) throw new HttpError(404, 'Event not found.');
-    if (clock >= currentEvent.closesAt) {
-      throw new HttpError(409, 'Registration cancellation is no longer available because the cancellation deadline has passed.');
+    if (currentEvent.format !== 'Workshop') {
+      throw new HttpError(400, 'Only individual Workshop registrations can be withdrawn in this phase.');
     }
 
-    const state = {
-      registrationId: currentRegistration._id,
-      eventId: currentEvent._id,
-      previousCancelledAt: currentRegistration.cancelledAt,
-      registrationUpdated: false,
-      eventDecremented: false
-    };
+    const registration = await Registration.findOne({
+      $and: [
+        activeRegistrationFilter(eventId, userId),
+        { $or: [{ entryType: 'Individual' }, { entryType: { $exists: false } }] }
+      ]
+    });
+    if (!registration) {
+      const history = await Registration.findOne(userEventFilter(eventId, userId));
+      if (history) throw new HttpError(409, 'This registration has already been withdrawn.');
+      throw new HttpError(404, 'You are not registered for this Workshop.');
+    }
+    if (clock >= currentEvent.closesAt) {
+      throw new HttpError(409, 'Registration withdrawal is no longer available because registration has closed.');
+    }
 
-    return runAtomicMutation({
+    const withdrawnAt = new Date();
+    const notificationKey = `registration:${registration._id}:withdrawn:${userId}`;
+    const mutationState = { notificationCreated: false };
+    const updatedRegistration = await runAtomicMutation({
       mutate: async (session) => {
-        let registrationQuery = Registration.findOne({
-          _id: currentRegistration._id,
-          registrationStatus: 'Registered'
+        const updated = await Registration.findOneAndUpdate({
+          _id: registration._id,
+          $or: [{ status: { $in: ['Confirmed', 'Waiting List'] } }, { status: { $exists: false }, registrationStatus: 'Registered' }]
+        }, {
+          $set: {
+            registrationStatus: 'Cancelled',
+            cancelledAt: withdrawnAt,
+            status: 'Withdrawn',
+            withdrawnAt,
+            withdrawnBy: userId,
+            activeEntry: false
+          }
+        }, {
+          returnDocument: 'after',
+          runValidators: true,
+          ...(session ? { session } : {})
         });
-        registrationQuery = applySession(registrationQuery, session);
-        const registration = await registrationQuery;
-        if (!registration) throw new HttpError(409, 'This registration has already been cancelled.');
-
-        const event = await loadEvent(eventId, session);
-        if (!event) throw new HttpError(404, 'Event not found.');
-        if (clock >= event.closesAt) {
-          throw new HttpError(409, 'Registration cancellation is no longer available because the cancellation deadline has passed.');
-        }
-
-        registration.registrationStatus = 'Cancelled';
-        registration.cancelledAt = clock;
-        state.registrationUpdated = true;
-        await registration.save(session ? { session } : undefined);
-
-        const eventUpdate = Event.findOneAndUpdate(
-          { _id: eventId, registeredCount: { $gt: 0 } },
-          { $inc: { registeredCount: -1 } },
-          { returnDocument: 'after', ...(session ? { session } : {}) }
-        ).populate('organizer', 'name');
-        const updatedEvent = await eventUpdate;
-        if (!updatedEvent) throw new HttpError(409, 'The event seat count is inconsistent; cancellation was not completed.');
-        state.eventDecremented = true;
-        return {
-          registration: registrationView(registration, updatedEvent, clock),
-          event: eventView(updatedEvent, clock)
-        };
+        if (!updated) throw new HttpError(409, 'This registration has already been withdrawn.');
+        const notification = await createNotification({
+          recipientId: userId,
+          notificationType: 'RegistrationWithdrawn',
+          title: 'Workshop registration withdrawn',
+          message: `Your registration for ${currentEvent.title} has been withdrawn.`,
+          dedupeKey: notificationKey,
+          eventId: currentEvent._id,
+          registrationId: registration._id
+        }, { session });
+        mutationState.notificationCreated = Boolean(notification?.$locals?.createdByRequest);
+        return updated;
       },
       rollback: async () => {
-        if (state.eventDecremented) {
-          const result = await Event.updateOne(
-            { _id: state.eventId },
-            { $inc: { registeredCount: 1 } }
-          );
-          if (result.matchedCount !== 1) throw new Error('The event seat count could not be restored.');
-        }
-        if (state.registrationUpdated) {
-          const result = await Registration.updateOne(
-            { _id: state.registrationId, registrationStatus: 'Cancelled' },
-            { $set: { registrationStatus: 'Registered', cancelledAt: state.previousCancelledAt } }
-          );
-          if (result.matchedCount !== 1) {
-            const current = await Registration.findById(state.registrationId);
-            if (!current || current.registrationStatus !== 'Registered') {
-              throw new Error('The registration could not be restored.');
-            }
+        const set = {
+          status: registration.status,
+          activeEntry: registration.activeEntry,
+          withdrawnAt: registration.withdrawnAt,
+          withdrawnBy: registration.withdrawnBy,
+          cancelledAt: registration.cancelledAt,
+          registrationStatus: registration.registrationStatus
+        };
+        const unset = {};
+        for (const key of Object.keys(set)) {
+          if (set[key] === undefined) {
+            delete set[key];
+            unset[key] = 1;
           }
+        }
+        await Registration.updateOne(
+          { _id: registration._id, status: 'Withdrawn', withdrawnAt },
+          { $set: set, ...(Object.keys(unset).length ? { $unset: unset } : {}) }
+        );
+        if (mutationState.notificationCreated) {
+          await Notification.deleteOne({ dedupeKey: notificationKey });
         }
       }
     });
-  });
+    if (!updatedRegistration) {
+      throw new HttpError(409, 'This registration has already been withdrawn.');
+    }
+    let promoted = [];
+    let promotionPending = false;
+    try {
+      promoted = await promoteEventWaitlistLocked(currentEvent, clock);
+    } catch (error) {
+      promotionPending = true;
+      console.error('Waitlist promotion after withdrawal failed; retry during lifecycle processing.', {
+        eventId: String(currentEvent._id),
+        errorName: error?.name || 'Error'
+      });
+    }
+    const [eventInfo, allowance] = await Promise.all([
+      eventViewWithRegistrationCounts(currentEvent, clock),
+      getConfirmedEntryUsage(userId)
+    ]);
+    return {
+      registration: registrationView(updatedRegistration, eventInfo),
+      event: eventInfo,
+      allowance,
+      canRegister: eventInfo.state === 'Open',
+      canCancel: false,
+      promotedCount: promoted.length,
+      promotionPending,
+      message: promotionPending
+        ? 'Your Workshop registration was withdrawn. Waiting-list promotion is pending and will be retried.'
+        : 'Your Workshop registration has been withdrawn.'
+    };
+  }, { waitForLock: true });
 }
