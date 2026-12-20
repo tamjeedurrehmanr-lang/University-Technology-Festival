@@ -10,6 +10,10 @@ import { getFestival } from './festivalService.js';
 import { runAtomicMutation } from './atomicMutation.js';
 import { createNotification } from './notificationService.js';
 import { promoteEventWaitlistLocked } from './registrationLifecycleService.js';
+import { ensureInvoice } from './financialService.js';
+import Invoice from '../models/Invoice.js';
+import PaymentSubmission from '../models/PaymentSubmission.js';
+import { roundHalfUp } from './financialService.js';
 import {
   getConfirmedEntryUsage,
   getRegistrationCountsByEvent,
@@ -229,6 +233,7 @@ export async function registerForEvent(eventId, userId) {
         eventViewWithRegistrationCounts(currentEvent, clock),
         getConfirmedEntryUsage(userId)
       ]);
+      await ensureInvoice(registration);
       return {
         registration: registrationView(registration, eventInfo),
         event: eventInfo,
@@ -294,6 +299,21 @@ export async function cancelEventRegistration(eventId, userId) {
           ...(session ? { session } : {})
         });
         if (!updated) throw new HttpError(409, 'This registration has already been withdrawn.');
+        if (registration.status === 'Confirmed') {
+          const invoice = await Invoice.findOne({ entry: registration._id });
+          if (invoice) {
+            const entitlement = roundHalfUp(invoice.verifiedPaymentAmount * 0.90);
+            invoice.outstandingBalance = 0;
+            invoice.refundEntitlement = entitlement;
+            invoice.refundStillDue = Math.max(0, entitlement - invoice.refundPaid);
+            invoice.status = invoice.refundStillDue === 0 && invoice.refundEntitlement === 0 ? 'Refunded' : invoice.status;
+            await invoice.save();
+            await PaymentSubmission.updateMany(
+              { entry: registration._id, status: 'Pending' },
+              { $set: { status: 'Rejected', rejectionReason: 'Voided because the registration was withdrawn.', decidedAt: withdrawnAt } }
+            );
+          }
+        }
         const notification = await createNotification({
           recipientId: userId,
           notificationType: 'RegistrationWithdrawn',

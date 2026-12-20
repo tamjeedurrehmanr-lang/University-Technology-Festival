@@ -17,6 +17,7 @@ import { getConfirmedEntryUsage, getRegistrationCountsForEvent } from './registr
 import { requireParticipant } from './registrationFoundation.js';
 import { createNotification } from './notificationService.js';
 import { promoteEventWaitlistLocked } from './registrationLifecycleService.js';
+import { ensureInvoice } from './financialService.js';
 
 function sessionQuery(query, session) {
   return session ? query.session(session) : query;
@@ -1065,6 +1066,7 @@ export async function registerTeam(teamId, participantId) {
           status
         });
         await registration.save(sessionOptions(session));
+        await ensureInvoice(registration, { session });
         state.registrationId = registration._id;
         team.status = 'Locked';
         await team.save(sessionOptions(session));

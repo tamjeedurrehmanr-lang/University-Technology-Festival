@@ -93,6 +93,48 @@ The tests do not write to the database named in the URI; they create disposable 
 
 The registration-foundation migration is also restricted to `MONGODB_TEST_URI` and refuses database names without `test`. It backfills legacy registration fields and removes the old full `(user, event)` unique index only in that dedicated test database. Run `npm run migrate:registration-foundation --workspace=server` only against disposable test data; production rollout requires a separately reviewed backup and migration plan.
 
+## P07 API operations
+
+### Administrator
+
+- `GET /api/admin/venues` — list venues.
+- `POST /api/admin/venues` — create a unique venue.
+- `PATCH /api/admin/venues/:id` — update venue name or capacity.
+- `POST /api/admin/payments/:paymentId/decision` — verify or reject a pending payment.
+- `POST /api/admin/invoices/:invoiceId/refunds` — record a refund installment.
+- `POST /api/admin/events/:id/cancel` — cancel a published event before final attendance.
+- `GET /api/admin/audit` — retrieve audit records.
+- `GET /api/admin/reports/financial` — retrieve event/organizer financial reports.
+- `POST /api/admin/appeals/:appealId/decision` — accept or reject an appeal.
+
+### Organizer
+
+- `GET /api/organizer/events/:eventId/schedule` — retrieve the current allocation and session version.
+- `PUT /api/organizer/events/:eventId/schedule` — allocate or move a session.
+- `POST /api/organizer/events/:eventId/attendance/open` — freeze the event roster and open attendance.
+- `PATCH /api/organizer/attendance/:attendanceId/participants/:participantId` — set Present or Absent.
+- `POST /api/organizer/attendance/:attendanceId/finalize` — finalize complete attendance.
+- `PUT /api/organizer/events/:eventId/judges` — assign exactly three distinct judges.
+- `POST /api/organizer/events/:eventId/results/publish` — publish immutable competition rankings.
+
+### Participant
+
+- `POST /api/participant/entries/:entryId/payments` — submit a full-balance simulated payment.
+- `GET /api/participant/entries/:entryId/statement` — retrieve the invoice, payment history, and refunds.
+- `POST /api/participant/events/:eventId/teams/:teamId/appeals` — submit a ranked-team captain appeal.
+
+### Judge
+
+- `GET /api/judge/competitions` — list only assigned competitions.
+- `PUT /api/judge/competitions/:eventId/teams/:teamId/draft` — save a private evaluation draft.
+- `POST /api/judge/competitions/:eventId/teams/:teamId/evaluations` — submit or revise an evaluation before publication.
+
+### Public
+
+- `GET /api/public/events/:id/results` — retrieve published result versions.
+
+All protected operations require `Authorization: Bearer <token>` and enforce role and ownership checks on the backend.
+
 ## Environment variables
 
 ### Server (`server/.env`)

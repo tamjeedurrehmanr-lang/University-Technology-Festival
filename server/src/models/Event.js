@@ -12,11 +12,17 @@ const eventSchema = new mongoose.Schema({
   eventStartTime: { type: String },
   eventEndTime: { type: String },
   venue: { type: String, trim: true, maxlength: 200 },
+  venueId: { type: mongoose.Schema.Types.ObjectId, ref: 'Venue', default: null },
+  sessionVersion: { type: Number, default: 0, min: 0 },
+  scheduleAllocated: { type: Boolean, default: false },
+  scheduleLockedAt: { type: Date, default: null },
+  cancelledAt: { type: Date, default: null },
+  cancellationReason: { type: String, trim: true, maxlength: 500, default: '' },
   imageUrl: { type: String, trim: true, maxlength: 2048 },
   opensAt: { type: Date, required: true },
   closesAt: { type: Date, required: true },
   organizer: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-  status: { type: String, enum: ['draft', 'published'], default: 'draft' }
+  status: { type: String, enum: ['draft', 'published', 'cancelled'], default: 'draft' }
 }, { timestamps: true });
 
 eventSchema.index({ status: 1, closesAt: 1 });

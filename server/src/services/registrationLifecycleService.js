@@ -10,6 +10,7 @@ import { withFestivalMutationLock } from './festivalMutationLock.js';
 import { runAtomicMutation } from './atomicMutation.js';
 import { createNotification } from './notificationService.js';
 import { getConfirmedEntryUsage, getRegistrationCountsForEvent } from './registrationStatsService.js';
+import { ensureInvoice } from './financialService.js';
 
 function inSession(query, session) {
   return session ? query.session(session) : query;
@@ -118,6 +119,7 @@ export async function promoteEventWaitlistLocked(eventOrId, clock) {
           { returnDocument: 'after', runValidators: true, ...sessionOptions(session) }
         ), session);
         if (!updated) return null;
+        await ensureInvoice(updated, { session });
         await createEntryNotifications(updated, {
           notificationType: 'WaitingListPromoted',
           title: 'You have been promoted from the waiting list',
